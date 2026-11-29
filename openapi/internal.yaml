@@ -162,13 +162,13 @@ paths:
       description: |
         Server가 정한 노드·VM 번호·사양으로 VM을 만든다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 생성은 뒤에서 한다 (규약 4.2).
 
-        - 단계: `queued`(그 노드·저장소의 클론 줄에서 기다린다) → `cloning`(템플릿을 복제한다) → `configuring`(CPU·메모리·cloud-init을 넣고 디스크를 `ssd_gb`로 늘린다. 방화벽 규칙이 걸리도록 네트워크 장치의 방화벽 사용 표시를 켠다) → `booting`(켠다) → `networking`(켜진 VM이 준비됐는지 확인한다). 사용자에게 보이는 단계(대기 중 → 복제 중 → 설정 중 → 부팅 중 → 네트워크 등록 중 → 완료)와 하나씩 맞는다
+        - 단계: `queued`(그 노드·저장소의 클론 줄에서 기다린다) → `cloning`(템플릿을 복제한다) → `configuring`(CPU·메모리·cloud-init을 넣고 디스크를 `ssd_gb`로 늘린다. 방화벽 규칙이 걸리도록 네트워크 장치의 방화벽 사용 표시를 켠다) → `booting`(켠다) → `networking`(VM 안의 첫 부팅 설정(cloud-init)이 끝났는지 게스트 에이전트로 확인한다. 네트워크로 VM에 닿지 않으므로 VM의 방화벽 규칙과 상관없다. 확인이 끝나면 만들기를 마쳤다는 표시를 VM에 남긴다, `VmState.provisioned`). 사용자에게 보이는 단계(대기 중 → 복제 중 → 설정 중 → 부팅 중 → 네트워크 등록 중 → 완료)와 하나씩 맞는다
         - Proxmox VM 이름은 `id`(`vm-…`)다. 그 뒤 호출은 `vm_id`만 보내고, Infra가 이 이름으로 노드와 VM 번호를 찾는다 (규약 2.1)
         - 포트 규칙·HTTPS 라우트는 이 작업에 들어가지 않는다. Server가 선언형 맞추기(13.6·13.7)로 따로 보낸다. 규칙은 VM이 없어도 들어가므로 `202`를 받은 뒤 바로 보내도 된다
-        - 접수 전에 동기로 하는 검사: 본문·id 형식, 멱등 키, 같은 `id`로 끝나지 않은 작업이 있는지(있으면 409 `INVALID_STATE`), 같은 이름의 VM이 Proxmox에 이미 있는지(있으면 409 `ALREADY_EXISTS`, 규약 4.3). 그 밖의 실패는 작업의 `error`로 알린다
-        - 작업 실패 code: `VMID_TAKEN`(그 노드에서 VM 번호를 이미 쓴다. Server는 다음 후보로 새 요청을 만든다, 규약 5.3), `NODE_CAPACITY`(Proxmox가 자원이 모자라 거절했다), `TEMPLATE_NOT_FOUND`(그 노드에 `image` 템플릿이 없다), `DISK_SHRINK_NOT_ALLOWED`(`ssd_gb`가 템플릿 디스크보다 작다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 접수 전에 동기로 하는 검사: 본문·id 형식(`cloud_init.password_hash` 모양 포함), 멱등 키, `internal_ip`가 Infra 설정의 내부 대역 안인지(밖이면 400 `INVALID_REQUEST`), 같은 `id`로 끝나지 않은 작업이 있는지(있으면 409 `INVALID_STATE`), 같은 이름의 VM이 Proxmox에 이미 있는지(있으면 409 `ALREADY_EXISTS`, 규약 4.3. 맡은 노드 중 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`, 규약 2.1). 그 밖의 실패는 작업의 `error`로 알린다
+        - 작업 실패 code: `VMID_TAKEN`(그 노드에서 VM 번호를 이미 쓴다. Server는 다음 후보로 새 요청을 만든다, 규약 5.3), `NODE_CAPACITY`(Proxmox가 자원이 모자라 거절했다), `TEMPLATE_NOT_FOUND`(그 노드에 `image` 템플릿이 없다), `DISK_SHRINK_NOT_ALLOWED`(`ssd_gb`가 템플릿 디스크보다 작다), `GUEST_INIT_FAILED`(VM 안의 cloud-init이 오류로 끝났다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`(준비 확인이 Infra 설정의 최대 대기 시간 안에 끝나지 않은 경우 포함), `INTERNAL`
         - 실패하거나 취소되면 만들다 만 VM을 지운다. 지우기까지 실패하면 `error.details.cleanup`이 `failed`다 (규약 4.2)
-        - `cloud_init.password`는 로그·오류 본문·작업 상태 어디에도 넣지 않는다
+        - `cloud_init.password_hash`는 해시여도 비밀값으로 다룬다. 로그·오류 본문·작업 상태 어디에도 넣지 않는다
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -188,7 +188,7 @@ paths:
               internal_ip: 192.0.2.23
               cloud_init:
                 user: ubuntu
-                password: example-password-1
+                password_hash: '$6$examplesalt0$2JfM0Ti.cvqr0bvAF6JTKw/umeKwk/d/Uv0fdIgBrV3HbBIBe0ciYjL7ka3fdoccr02qCQWzCTTyogwoLOoED0'
                 hostname: web
       responses:
         '202':
@@ -229,9 +229,12 @@ paths:
       description: |
         Proxmox에 있는 이 VM의 지금 상태를 준다. 캐시를 쓰지 않고 바로 묻는다.
 
-        - Server가 작업 기록을 잃었을 때(`GET /jobs/{job_id}`가 404 `JOB_NOT_FOUND`) operation을 마무리하는 데 쓴다 (규약 4.2). 만들기였으면 VM이 생겼는지, 지우기였으면 VM이 없어졌는지 본다
-        - 이 이름의 VM이 없으면 404 `RESOURCE_NOT_FOUND`다
+        - Server가 작업 기록을 잃었을 때(`GET /jobs/{job_id}`가 404 `JOB_NOT_FOUND`) operation을 마무리하는 데 쓴다 (규약 4.2)
+          - 만들기: 404면 실패로 끝낸다. `provisioned: true`면 성공으로 끝낸다. `lock`이 `null`이 아니면 Proxmox가 아직 그 VM을 다루는 중이라(Infra가 다시 떠도 Proxmox의 클론은 계속된다) 잠시 뒤 다시 묻는다. `lock: null`이고 `provisioned: false`면 만들다 만 VM이라 지우기(13.2)를 보내 정리하고 실패로 끝낸다
+          - 지우기: 404면 성공으로 끝낸다. VM이 있으면 지우기를 다시 보낸다
+        - 이 이름의 VM이 없으면 404 `RESOURCE_NOT_FOUND`다. 맡은 노드가 모두 답했을 때만 404이고, 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`이다 (규약 2.1)
         - `node`·`vmid`는 사용자 응답에 옮기지 않는다 (노드 숨기기)
+        - CPU·메모리 사용률은 이 응답에 넣지 않는다. 지표(13.9)로 따로 준다
       responses:
         '200':
           description: VM의 지금 상태
@@ -250,6 +253,8 @@ paths:
                 vcpu: 2
                 memory_mb: 4096
                 ssd_gb: 20
+                lock: null
+                provisioned: true
                 observed_at: '2026-11-14T09:00:05Z'
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -272,7 +277,7 @@ paths:
 
         - 포트 규칙·HTTPS 라우트는 이 작업에 들어가지 않는다. Server가 선언형 맞추기로 이 VM을 뺀 목록을 보내 회수한다 (규약 4.1)
         - 이 VM을 대상으로 끝나지 않은 작업이 있으면 409 `INVALID_STATE`다. 만들기가 진행 중이라 Proxmox에 VM이 아직 없어도 같다. 만드는 중인 VM을 지우려면 Server가 먼저 그 작업을 취소한다 (`POST /jobs/{job_id}/cancel`)
-        - 이 이름의 VM이 없으면 404 `RESOURCE_NOT_FOUND`다. Server는 지우기 요청의 404를 이미 지워진 것으로 보고 operation을 성공으로 끝낸다. Infra가 다시 떠서 멱등 키 기억을 잃은 뒤 같은 요청을 다시 받은 경우도 이렇게 끝난다
+        - 이 이름의 VM이 없으면 404 `RESOURCE_NOT_FOUND`다. 맡은 노드가 모두 답했을 때만 404이고, 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`이다 (규약 2.1). Server는 지우기 요청의 404를 이미 지워진 것으로 보고 operation을 성공으로 끝낸다. Infra가 다시 떠서 멱등 키 기억을 잃은 뒤 같은 요청을 다시 받은 경우도 이렇게 끝난다
         - 작업 도중 VM이 이미 사라졌으면 성공으로 끝낸다
         - 작업 실패 code: `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
       parameters:
@@ -581,7 +586,7 @@ components:
           type: string
           pattern: '^[a-z0-9]+([.-][a-z0-9]+)*$'
           maxLength: 64
-          description: 운영체제 이미지 id. 웹 API 「고를 수 있는 운영체제 목록」의 `id`와 같다 (예 `ubuntu-24.04`). Infra는 그 노드에서 이 이름의 템플릿을 복제한다
+          description: 운영체제 이미지 id. 웹 API 「고를 수 있는 운영체제 목록」의 `id`와 같다 (예 `ubuntu-24.04`). 이 id로 노드마다 어느 템플릿을 복제할지는 Infra 설정이 정한다. 그 노드에 템플릿이 없으면 작업이 `TEMPLATE_NOT_FOUND`로 실패한다
         vcpu:
           type: integer
           minimum: 1
@@ -596,23 +601,29 @@ components:
         internal_ip:
           type: string
           format: ipv4
-          description: 이 VM의 내부 IP (IPv4). 접두 길이·게이트웨이·DNS는 운영 정보라 Infra 설정에서 가져온다
+          description: 이 VM의 내부 IP (IPv4). 접두 길이·게이트웨이·DNS는 운영 정보라 Infra 설정에서 가져온다. Infra 설정의 내부 대역 밖이면 400 `INVALID_REQUEST`다 (Server의 IP 대역과 Infra 설정이 어긋난 것을 만들기 전에 드러낸다)
         cloud_init:
           $ref: '#/components/schemas/VmCloudInit'
     VmCloudInit:
       type: object
-      required: [user, password, hostname]
+      required: [user, password_hash, hostname]
       description: 첫 부팅 때 cloud-init이 VM에 넣을 값
       properties:
         user:
           type: string
           pattern: '^[a-z_][a-z0-9_-]{0,31}$'
           description: 접속 사용자 이름 (예 `ubuntu`)
-        password:
+        password_hash:
           type: string
-          minLength: 8
-          maxLength: 128
-          description: 그 사용자의 초기 비밀번호 평문. Server가 만들어 암호화해 저장한 값을 넘긴다. Infra는 이 값을 Proxmox cloud-init 설정에만 쓰고 로그·오류 본문·작업 상태에 넣지 않는다
+          pattern: '^\$6\$(rounds=[0-9]+\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$'
+          description: |
+            그 사용자의 초기 비밀번호를 SHA-512 crypt(`$6$`)로 만든 해시. 평문은 Server 밖으로 나가지 않는다.
+
+            - Server가 초기 비밀번호를 만들 때 이 해시도 만든다. 평문은 Server가 암호화해 저장한다 (웹 API 「VM 초기 비밀번호 조회」)
+            - Infra는 이 값을 바꾸지 않고 Proxmox `cipassword`에 넣는다. Proxmox는 이미 해시인 값을 그대로 저장하고, cloud-init이 해시로 비밀번호를 설정한다
+            - `$6$`만 받는다. Proxmox와 cloud-init이 해시로 알아보는 모양은 `$1$`·`$5$`·`$6$`·`$2a$`·`$2y$`뿐이라, yescrypt(`$y$`)를 보내면 Proxmox가 해시 문자열을 평문으로 보고 다시 해시한다. 그러면 사용자는 로그인할 수 없다
+            - 모양이 틀리면 400 `INVALID_REQUEST`다. 평문이 잘못 와도 Proxmox에 닿지 않는다
+            - 해시도 비밀값으로 다룬다. Infra는 로그·오류 본문·작업 상태에 넣지 않는다
         hostname:
           type: string
           pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
@@ -623,7 +634,7 @@ components:
       description: Proxmox가 보고하는 전원 상태
     VmState:
       type: object
-      required: [id, node, vmid, power, vcpu, memory_mb, ssd_gb, observed_at]
+      required: [id, node, vmid, power, vcpu, memory_mb, ssd_gb, lock, provisioned, observed_at]
       properties:
         id:
           type: string
@@ -648,6 +659,12 @@ components:
           type: integer
           minimum: 1
           description: 루트 디스크 크기 (GiB)
+        lock:
+          type: [string, 'null']
+          description: Proxmox가 이 VM 설정에 건 잠금 (예 `clone`). 없으면 `null`이다. 클론하는 동안 Proxmox가 새 VM에 `clone` 잠금을 건다. 잠긴 VM은 지울 수 없다. 값은 Proxmox가 주는 그대로이고 Server는 `null`인지만 본다
+        provisioned:
+          type: boolean
+          description: VM 만들기(13.1)를 `networking` 단계까지 모두 마쳤는지. Infra가 만들기의 마지막에 VM에 표시를 남기고, 이 표시가 있으면 `true`다. `false`면 만들다 멈춘 VM이다 (Infra가 작업 도중 다시 떴을 때 등)
         observed_at:
           type: string
           format: date-time
