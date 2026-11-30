@@ -39,6 +39,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 - Infra는 받은 id를 [상수 값](../constants/resource-id.md)의 정규식으로 검사하고, 틀리면 400 `INVALID_RESOURCE_ID`로 거절한다. GRN 파서는 두지 않는다. id가 게이트웨이 규칙·Proxmox·Caddy 명령의 인자로 넘어가기 때문이다
 - Infra가 만드는 인프라 객체(Proxmox VM 이름, 스냅샷 이름, 게이트웨이 규칙 주석, Caddy 라우트 id, Kubernetes 이름)에는 이 id를 적는다 ([23번](resource-naming.md))
 - **노드와 VM 번호**는 VM을 만들 때 Server가 본문으로 한 번 넘긴다. 그 뒤 호출은 `vm_id`만 보내고, Infra가 Proxmox VM 이름(= `vm_id`)으로 노드와 VM 번호를 찾는다. 노드끼리 VM 번호가 겹칠 수 있어서 VM 번호만으로 찾지 않는다
+- 이름으로 찾을 때 "없다"(404 `RESOURCE_NOT_FOUND`)는 맡은 노드가 **모두 답했을 때만** 말한다. 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`이다. 노드가 하나로 묶여 있지 않아 닿지 않는 노드에 VM이 남아 있을 수 있고, 그때 없다고 답하면 Server가 기록을 지워 VM이 관리 밖에 남는다
 - 작업 id(`job_id`)와 `boot_id`는 Infra가 정하는 값이다. 자원 id가 아니라서 [상수 값](../constants/resource-id.md)의 접두사 목록에 없다. Server는 해석하지 않고 저장·비교·전달만 한다. Infra는 `job-`·`boot-` 뒤에 상수 값 1장의 글자로 12자를 뽑아 만든다. 사용자에게 보이는 작업 id는 Server의 operation id뿐이다
 
 ## 3. 헤더
@@ -56,7 +57,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 
 | 모양 | HTTP | 쓰는 곳 | 성공 응답 |
 |---|---|---|---|
-| 조회 | `GET` | 헬스 체크, 작업 상태, 노드 여유, 지표 | `200` + 본문 |
+| 조회 | `GET` | 헬스 체크, 작업 상태, VM 실제 상태, 노드 여유, 지표 | `200` + 본문 |
 | 선언형 맞추기 | `PUT` (동기) | VM 포트 집합, HTTPS 라우트, Kubernetes 테넌트 | `200` + `{ "applied": true, ... }` |
 | 명령형 작업 | `POST`·`PATCH`·`DELETE` (비동기) | VM 만들기·지우기·전원·사양, 스냅샷 만들기·지우기·복원 | `202` + `{ job_id, status, queue_position }` |
 
@@ -89,7 +90,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 - 폴링 간격은 Server가 정한다. 작업 상태 조회는 Infra 메모리만 읽으므로 1~2초 간격이어도 Proxmox에 부담을 주지 않는다
 - 취소: `POST /jobs/{job_id}/cancel`. `queued`면 바로 `canceled`, `running`이면 다음 단계로 넘어가기 전에 멈추고 만들다 만 것을 정리한다. 이미 끝난 작업이면 현재 상태만 준다
 - **진실은 Server DB에 있다.** Infra의 작업 기록은 메모리에만 있다. 끝난 작업은 끝난 뒤 1시간 이상 남기고, Infra가 다시 뜨면 사라진다
-- `GET /jobs/{job_id}`가 404 `JOB_NOT_FOUND`이면, Server는 대상 자원의 실제 상태를 Infra에 물어 operation을 마무리한다 ([경계 6.1](../policies/kotlin-go-boundary.md#61-오래-걸리는-작업)). 실제 상태를 묻는 엔드포인트는 VM 엔드포인트와 함께 명세에 더한다
+- `GET /jobs/{job_id}`가 404 `JOB_NOT_FOUND`이면, Server는 대상 자원의 실제 상태를 Infra에 물어 operation을 마무리한다 ([경계 6.1](../policies/kotlin-go-boundary.md#61-오래-걸리는-작업)). VM은 `GET /vms/{vm_id}`로 실제 상태를 묻는다. 만들기는 `provisioned`로 끝까지 마쳤는지 본다 (`lock`이 있으면 잠시 뒤 다시 묻고, `lock` 없이 `false`면 만들다 만 VM이라 지우기로 정리한다)
 - Infra는 작업을 실패로 끝낼 때 만들다 만 것을 먼저 정리한다. 정리까지 실패하면 `error.details.cleanup`에 `failed`를 적는다
 
 ### 4.3 멱등 키
@@ -144,6 +145,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 | 422 | `NODE_CAPACITY` | 그 노드에 자리가 없다 |
 | 422 | `TEMPLATE_NOT_FOUND` | 그 노드에 템플릿이 없다 |
 | 422 | `DISK_SHRINK_NOT_ALLOWED` | 디스크를 줄이려 했다 |
+| 422 | `GUEST_INIT_FAILED` | VM 안의 첫 부팅 설정(cloud-init)이 오류로 끝났다 |
 | 500 | `INTERNAL` | Infra 안의 예상하지 못한 오류 |
 | 503 | `UPSTREAM_UNAVAILABLE` | 외부 시스템이 응답하지 않는다 |
 | 504 | `UPSTREAM_TIMEOUT` | 정한 시간 안에 끝내지 못했다 |
@@ -221,7 +223,8 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 | 항목 | 정하는 곳 |
 |---|---|
 | 서비스 사이 인증의 방식과 자격증명 | 비공개 문서 (백엔드·Go 담당) |
-| VM 엔드포인트 (만들기·지우기·전원·사양·스냅샷·노드 여유·지표·실제 상태 조회) | Go VM 엔진 구현 전 명세 PR |
+| VM 엔드포인트 (전원·사양·스냅샷·노드 여유·지표) | Go VM 엔진 구현 전 명세 PR |
 | 방화벽 규칙 반영, 노드별 VM 목록, 노드 실사용량 | 해당 기능 구현 전 명세 PR |
 | Kubernetes 테넌트, 원터치 배포·서버리스의 Server → Infra 호출 | 서비스 실행 환경을 정한 뒤 명세 PR |
 | 조정 간격 값 (7장) | 운영하며 정하는 설정값 |
+| VM 준비 확인(`networking` 단계)의 최대 대기 시간 | 실제 Proxmox 시험에서 재고 정하는 Infra 설정값 |
