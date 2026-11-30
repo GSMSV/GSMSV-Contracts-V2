@@ -414,9 +414,14 @@ components:
       name: Idempotency-Key
       in: header
       required: false
-      description: 같은 요청을 다시 보내도 한 번만 처리하게 하는 값. 보내기를 권장한다
+      description: |
+        같은 요청을 다시 보내도 한 번만 처리하게 하는 값. 보내기를 권장한다 ([웹 API 규칙 5장](../rules/api-rules.md#5-멱등-키-idempotency-key)).
+        같은 키로 다시 보내면 처리하지 않고 처음 2xx 응답을 24시간 동안 그대로 돌려준다.
+        같은 키에 메서드·경로·쿼리·본문이 다르면 422 `IDEMPOTENCY_KEY_REUSED`, 처음 요청이 아직 처리 중이면 409 `CONFLICT`, 형식이 틀리면 400 `INVALID_REQUEST`다
       schema:
         type: string
+        pattern: '^[A-Za-z0-9_-]{1,64}$'
+      example: 7f3c9a2e-1b4d-4c8a-9e21-5d6f0a8b3c47
   requestBodies:
     CreateVm:
       required: true
