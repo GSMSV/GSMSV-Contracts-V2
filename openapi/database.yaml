@@ -19,6 +19,7 @@ info:
     | 400 | `CONFIRMATION_MISMATCH` | 확인용 이름이 DB 이름과 다르다 |
     | 403 | `ACCESS_DENIED` | 볼 수는 있지만 그 동작 권한이 없다 (일반 팀원의 삭제·복원 등) |
     | 403 | `TEAM_NOT_APPROVED` | 승인 대기·거절된 팀은 DB를 만들 수 없다 |
+    | 409 | `CONFLICT` | 지금 상태에서는 할 수 없거나(만드는 중·삭제 중·실패한 DB의 이름 수정 등), 같은 DB가 동시에 바뀌었다. 다시 조회한 뒤 시도한다 |
     | 409 | `NOT_SUPPORTED_FOR_DEDICATED` | 전용형에서는 지원하지 않는 동작이다 |
     | 409 | `EXTENSION_NOT_YET_AVAILABLE` | 아직 연장할 수 있는 시기가 아니다 |
     | 422 | `QUOTA_EXCEEDED` | 개수 한도 초과. `details`에 한도와 쓰는 개수 |
@@ -194,6 +195,7 @@ paths:
       summary: DB 이름 수정 (7.7)
       description: |
         사용자가 보는 이름(`name`)만 바꾼다. 서버 쪽 database·계정 이름(db id)은 그대로다.
+        만드는 중·삭제 중·실패한 DB이거나 같은 DB가 동시에 바뀌었으면 409 `CONFLICT`다. 정상 상태의 DB만 이름을 바꾼다.
 
         권한: 개인 본인 / 팀 팀장·DevOps
       requestBody:
@@ -219,6 +221,12 @@ paths:
           $ref: './components/common.yaml#/components/responses/Forbidden'
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          description: 만드는 중·삭제 중·실패한 DB이거나 동시에 바뀌었다 (`CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
     delete:
       tags: [Database]
       operationId: deleteDatabase
@@ -323,7 +331,12 @@ paths:
       operationId: extendDatabase
       summary: 사용 기간 연장 (7.9)
       description: |
-        사용 기간을 연장한다. 정지 중에 연장하면 계정 잠금을 푼다. 아직 연장할 수 있는 시기가 아니면 409다.
+        사용 기간을 연장한다. 정지 중에 연장하면 계정 잠금을 푼다.
+
+        409의 `code`는 셋 중 하나다.
+        - `EXTENSION_NOT_YET_AVAILABLE`: 아직 연장할 수 있는 시기가 아니다
+        - `NOT_SUPPORTED_FOR_DEDICATED`: 전용형이다 (1차는 공유형만 연장한다)
+        - `CONFLICT`: 연장할 수 없는 상태(만드는 중·삭제 중·실패)이거나 같은 DB가 동시에 바뀌었다
 
         권한: 개인 본인 / 팀 팀원 전원
       responses:
@@ -345,7 +358,7 @@ paths:
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
-          description: 아직 연장할 수 없다 (`EXTENSION_NOT_YET_AVAILABLE`)
+          description: 연장할 수 없다 (`EXTENSION_NOT_YET_AVAILABLE`, `NOT_SUPPORTED_FOR_DEDICATED`, `CONFLICT`)
           content:
             application/json:
               schema:
