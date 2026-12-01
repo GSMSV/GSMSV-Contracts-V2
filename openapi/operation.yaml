@@ -37,6 +37,7 @@ paths:
         - Server는 operation을 찾은 뒤 대상 자원을 자원 로더에 통과시켜 판단한다
         - operation이 없거나, 대상 자원을 볼 수 없으면 똑같이 404 `RESOURCE_NOT_FOUND`다. 둘을 구분하지 않는다
         - 삭제가 끝난 자원의 operation(예 `vm.delete` 성공)도 보관 기간 동안은 삭제 전 소유자 기준으로 같은 규칙표로 판단한다
+        - `team.dissolve`의 대상은 GRN이 없는 팀 id다. 이 operation은 관리자만 조회할 수 있다. 해체가 끝나면 팀 멤버십이 삭제되기 때문이다
       responses:
         '200':
           description: 작업 상태
