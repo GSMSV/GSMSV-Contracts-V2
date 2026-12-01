@@ -33,9 +33,11 @@ paths:
         GitHub webhook을 새 secret으로 바꾼 뒤 직전 secret 설정을 제거한다. secret, 서명,
         원본 payload는 로그에 남기지 않는다.
 
-        `X-GitHub-Event`가 `push`이면 본문은 `GitHubPushPayload`로 검증하고, 필수 필드가
-        빠졌거나 형식이 맞지 않으면 `400 VALIDATION_FAILED`로 거절한다. 다른 이벤트는
-        JSON object인지 확인한 뒤 push 필드로 해석하지 않고 `ignored`로 기록한다.
+        OpenAPI는 header 값에 따라 request body schema를 조건부 적용할 수 없어 본문 schema는
+        일반 JSON object로 둔다. 서명 검증 뒤 서버는 `X-GitHub-Event`가 `push`일 때만 본문을
+        `GitHubPushPayload`로 검증하고, 필수 필드가 빠졌거나 형식이 맞지 않으면
+        `400 VALIDATION_FAILED`로 거절한다. 다른 이벤트는 push payload로 decode하지 않고
+        `ignored`로 기록한다.
         push payload의 설치·저장소가 앱의 GitHub 연결과 맞지 않으면 배포 판단 없이 `ignored`로
         기록한다. 태그 push와 branch 삭제도 배포하지 않는다.
         브랜치 push는 연결된 앱의 저장소·브랜치 설정과 일치하는 경우에만 다음 판단을 한다.
@@ -56,7 +58,7 @@ paths:
           required: true
           schema:
             type: string
-          description: GitHub 이벤트 이름. `push`만 판단하며 그 외 이벤트는 무시한다
+          description: GitHub 이벤트 이름. `push`는 push schema로 검증하며 그 외 이벤트는 본문 해석 없이 무시한다
         - name: X-GitHub-Delivery
           in: header
           required: true
@@ -74,14 +76,36 @@ paths:
       requestBody:
         required: true
         description: |
-          본문 구조는 `X-GitHub-Event` 값으로 분기한다. `push`는 GitHubPushPayload로 엄격히
-          검증하고, 다른 이벤트는 GitHubIgnoredEventPayload로 받아 push 본문으로 decode하지 않는다.
+          OpenAPI는 header에 따른 조건부 body schema를 표현할 수 없어 이 schema는 일반 JSON
+          object로 둔다. 서버는 `X-GitHub-Event: push`일 때만 본문을 GitHubPushPayload로
+          엄격히 검증하고, 다른 이벤트는 본문을 push payload로 decode하지 않고 무시한다.
         content:
           application/json:
             schema:
-              oneOf:
-                - $ref: '#/components/schemas/GitHubPushPayload'
-                - $ref: '#/components/schemas/GitHubIgnoredEventPayload'
+              type: object
+              additionalProperties: true
+            examples:
+              push:
+                summary: push 이벤트는 GitHubPushPayload로 검증한다
+                value:
+                  after: '1111111111111111111111111111111111111111'
+                  before: '0000000000000000000000000000000000000000'
+                  created: false
+                  deleted: false
+                  forced: false
+                  ref: refs/heads/main
+                  repository:
+                    id: 123456
+                    full_name: example/project
+                  installation:
+                    id: 654321
+                  sender:
+                    id: 987654
+                    login: contributor
+              ignoredEvent:
+                summary: non-push event body is accepted without push decoding
+                value:
+                  action: opened
       responses:
         '200':
           description: delivery의 배포 판단 결과. 중복 delivery에는 저장한 결과를 돌려준다
@@ -177,13 +201,6 @@ components:
                   format: int64
                 login:
                   type: string
-    GitHubIgnoredEventPayload:
-      type: object
-      description: |
-        `X-GitHub-Event`가 `push`가 아닐 때만 받으며, 필드는 해석하지 않는다.
-      not:
-        $ref: '#/components/schemas/GitHubPushPayload'
-      additionalProperties: true
     GitHubWebhookResult:
       description: result와 decision의 유효한 조합만 반환한다
       oneOf:
