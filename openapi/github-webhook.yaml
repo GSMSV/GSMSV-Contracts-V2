@@ -38,9 +38,12 @@ paths:
         `GitHubPushPayload`로 검증하고, 필수 필드가 빠졌거나 형식이 맞지 않으면
         `400 VALIDATION_FAILED`로 거절한다. 다른 이벤트는 push payload로 decode하지 않고
         `ignored`로 기록한다.
-        push payload의 설치·저장소가 앱의 GitHub 연결과 맞지 않으면 배포 판단 없이 `ignored`로
-        기록한다. 태그 push와 branch 삭제도 배포하지 않는다.
-        브랜치 push는 연결된 앱의 저장소·브랜치 설정과 일치하는 경우에만 다음 판단을 한다.
+        push payload의 `repository.full_name`이 앱 서비스에 저장된 `repo`와 정확히 같지 않으면
+        배포 판단 없이 `ignored`로 기록한다. 대소문자 변환이나 별칭 비교는 하지 않는다.
+        현재 앱 서비스 모델에는 branch와 GitHub installation id가 저장되지 않으므로 branch 필터나
+        installation 권한 검증은 하지 않는다. `installation.id`는 push payload 형식 검증에만 쓰며,
+        실제 배포 실행 전에는 저장소 소유자와 연결을 다시 확인해야 한다. 태그 push와 branch 삭제는
+        `ignored`로 기록한다.
 
         actor는 payload의 `sender.id`로 식별하고, 커밋 작성자나 `pusher` 문자열은 신원으로 쓰지 않는다.
         `sender`가 없거나 `login`이 `ghost`이거나 사용자 번호가 GitHub 연결에 없으면
@@ -48,7 +51,11 @@ paths:
         알림을 만든다. 이 경우 배포나 승인 요청을 만들지 않는다.
 
         연결된 actor는 GitHub 사용자 번호로 GSMSV 사용자를 찾은 뒤 앱 자원에 기존 앱 수정 권한 규칙을
-        적용한다. 개인 앱 소유자와 팀장·DevOps는 `deploy_allowed`, 나머지 팀원은 `approval_required`다.
+        적용한다. 권한 허용은 `linked_actor` / `deploy_allowed`, 팀원이지만 앱 수정 권한이 없어 승인이
+        필요한 경우는 `linked_actor` / `approval_required`다. 연결된 사용자가 앱에 접근할 수 없어
+        기존 권한 규칙이 자원을 찾을 수 없음으로 판정하면 `linked_actor` / `no_deploy`다. 이 경우는
+        승인 요청이나 소유자 알림을 만들지 않는다. `unknown_actor`는 sender가 없거나 ghost이거나
+        GitHub 사용자 연결이 없는 경우에만 쓴다.
         이는 권한 판단 결과일 뿐이며 이 endpoint는 승인 기록을 만들거나 실제 배포를 시작하지 않는다.
         운영 배포·승인 저장소와 실행기는 별도 계약 및 구현 범위다.
       security: []
@@ -126,6 +133,12 @@ paths:
                     duplicate: false
                     result: linked_actor
                     decision: approval_required
+                linkedActorCannotAccessApp:
+                  value:
+                    delivery_id: 72d3162e-cc78-11e3-81ab-4c9367dc0958
+                    duplicate: false
+                    result: linked_actor
+                    decision: no_deploy
                 ignored:
                   value:
                     delivery_id: 72d3162e-cc78-11e3-81ab-4c9367dc0958
@@ -229,6 +242,7 @@ components:
               type: string
               const: no_deploy
     GitHubWebhookLinkedActorResult:
+      description: 연결된 actor의 권한 판단. 앱 접근 거부는 승인 요청 없이 no_deploy로 기록한다
       allOf:
         - $ref: '#/components/schemas/GitHubWebhookResultBase'
         - type: object
@@ -239,7 +253,7 @@ components:
               const: linked_actor
             decision:
               type: string
-              enum: [deploy_allowed, approval_required]
+              enum: [deploy_allowed, approval_required, no_deploy]
     GitHubWebhookIgnoredResult:
       allOf:
         - $ref: '#/components/schemas/GitHubWebhookResultBase'
