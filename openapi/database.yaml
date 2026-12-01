@@ -252,7 +252,7 @@ paths:
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
-          description: 만드는 중·삭제 중·복원 중인 DB다 (`CONFLICT`). 전용형이면 `NOT_SUPPORTED_FOR_DEDICATED`
+          description: 만드는 중·삭제 중·복원 중인 DB다 (`CONFLICT`)
           content:
             application/json:
               schema:
@@ -302,6 +302,7 @@ paths:
       summary: 비밀번호 교체 (7.6)
       description: |
         새 무작위 비밀번호를 적용하고 그 계정의 기존 연결을 모두 끊는다. 이 DB를 쓰는 함수·앱의 접속 정보도 자동으로 갱신한다.
+        복원 중(`restoring`)인 DB도 교체할 수 있다 (7.12).
         감사 로그를 남긴다.
 
         권한: 개인 본인 / 팀 팀장·DevOps
@@ -447,7 +448,7 @@ paths:
         파괴적 동작이라 `confirm_name`이 DB 이름과 정확히 같아야 한다. 감사 로그를 남긴다.
 
         사용 중(`active`)인 DB만 복원한다. 요청을 받으면 DB 상태가 `restoring`이 되고, 작업이 끝나면 성공·실패와 관계없이 `active`로 돌아간다.
-        복원 중에는 같은 DB의 다른 복원·삭제·이름 수정·연장이 409 `CONFLICT`다.
+        복원 중에는 같은 DB의 다른 복원·삭제·이름 수정·연장이 409 `CONFLICT`다. 비밀번호 교체(7.6)는 복원 중에도 받는다 (복원은 데이터만 덮어쓰고 계정은 건드리지 않으며, 유출된 비밀번호는 바로 바꿀 수 있어야 한다).
         복원 직전 백업을 만들지 못하면 덮어쓰지 않고 operation을 `failed`로 끝낸다.
 
         권한: 개인 본인 / 팀 팀장·DevOps
@@ -475,7 +476,7 @@ paths:
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
-          description: 사용 중이 아니거나 이미 복원 중인 DB다 (`CONFLICT`). 전용형이면 `NOT_SUPPORTED_FOR_DEDICATED`
+          description: 사용 중이 아니거나 이미 복원 중인 DB다 (`CONFLICT`)
           content:
             application/json:
               schema:
