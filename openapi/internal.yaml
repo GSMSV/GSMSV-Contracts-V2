@@ -6,7 +6,7 @@ info:
     API 서버(Kotlin, GSMSV-Server-V2)가 실행 엔진(Go, GSMSV-Infra-V2)을 부르는 내부 API다. 브라우저는 이 API에 닿지 않는다.
 
     - 공통 규약의 원본은 [내부 API 공통 규약](../rules/internal-api-rules.md)이다. 이 파일과 규약이 다르면 규약이 맞다
-    - 이 파일에는 공통 부품(헤더·오류·작업)과 헬스 체크, 작업 조회, VM 만들기·지우기·실제 상태·전원·사양(13.1~13.4), 노드 조회(13.8, 11.15용), 네트워크 맞추기(13.6·13.7, VM 방화벽)만 있다. 다른 엔드포인트는 Go 구현 전에 기능마다 PR로 더한다 (계약 먼저)
+    - 이 파일에는 공통 부품(헤더·오류·작업)과 헬스 체크, 작업 조회, VM 만들기·지우기·실제 상태·전원·사양·스냅샷(13.1~13.5), 노드 조회(13.8, 11.15용), 네트워크 맞추기(13.6·13.7, VM 방화벽)만 있다. 다른 엔드포인트는 Go 구현 전에 기능마다 PR로 더한다 (계약 먼저)
     - 서비스 사이 인증은 모든 요청에 걸린다. 방식과 자격증명은 이 저장소에 쓰지 않는다 ([Kotlin·Go 경계](../policies/kotlin-go-boundary.md) 6.5). 인증에 실패하면 401 `UNAUTHENTICATED`다
     - HTTP/1.1 + JSON이다. JSON 칸 이름은 snake_case, enum 값은 소문자다. 오류 `code`만 대문자다
     - 받는 쪽은 모르는 칸을 무시한다. 선택 칸은 `null`과 칸이 없는 것을 같은 뜻으로 받는다
@@ -24,7 +24,7 @@ tags:
   - name: Job
     description: 오래 걸리는 작업의 상태 조회와 취소
   - name: Vm
-    description: VM 만들기·지우기·실제 상태 조회·전원·사양 바꾸기
+    description: VM 만들기·지우기·실제 상태 조회·전원·사양 바꾸기·스냅샷
   - name: Node
     description: 노드의 총량·실사용량·클론 대기 줄과 노드에 실제로 있는 VM 조회
   - name: Network
@@ -258,6 +258,7 @@ paths:
                 lock: null
                 provisioned: true
                 restart_required: false
+                snapshots: [snap-7qz3m8k2]
                 observed_at: '2026-11-14T09:00:05Z'
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -457,7 +458,7 @@ paths:
         - 작업이 성공으로 끝나는 때: `start`는 Proxmox가 `running`을, `stop`·`shutdown`은 `stopped`를 보고할 때다. `reboot`는 한 번 꺼진 뒤 다시 `running`이 될 때다. 운영체제가 다 올라왔는지(게스트 에이전트 응답)는 기다리지 않는다
         - `reboot`에서 다시 켜기가 실패하면 VM은 꺼진 채로 남고 작업이 실패한다. 적용을 기다리던 사양(13.4)으로 켜다가 노드 자원이 모자란 경우가 그렇다. Server는 `GET /vms/{vm_id}`의 `power`로 전원 상태를 맞춘다
         - 만료·초기 설정 중 같은 사용 규칙은 Server가 판단한다. Infra는 받은 동작을 한다 ([Kotlin·Go 경계](../policies/kotlin-go-boundary.md))
-        - 접수 전에 동기로 하는 검사: 본문, 멱등 키, 이 VM을 대상으로 끝나지 않은 작업(13.1~13.4)이 있는지(있으면 409 `INVALID_STATE`), Proxmox가 VM에 잠금을 걸었는지(`VmState.lock`이 `null`이 아니면 409 `INVALID_STATE`), VM이 있는지(없으면 404 `RESOURCE_NOT_FOUND`. 맡은 노드 중 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`, 규약 2.1)
+        - 접수 전에 동기로 하는 검사: 본문, 멱등 키, 이 VM을 대상으로 끝나지 않은 작업(13.1~13.5)이 있는지(있으면 409 `INVALID_STATE`), Proxmox가 VM에 잠금을 걸었는지(`VmState.lock`이 `null`이 아니면 409 `INVALID_STATE`), VM이 있는지(없으면 404 `RESOURCE_NOT_FOUND`. 맡은 노드 중 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`, 규약 2.1)
         - 작업 실패 code: `NODE_CAPACITY`(`start`·`reboot`에서 Proxmox가 자원이 모자라 켜지 못했다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
         - 작업 기록을 잃었으면(규약 4.2) Server는 `GET /vms/{vm_id}`의 `power`로 마무리한다. 같은 동작을 다시 보내도 결과가 같다
       parameters:
@@ -544,6 +545,165 @@ paths:
                 $ref: '#/components/schemas/JobAccepted'
               example:
                 job_id: job-3e4r5t6y7v8p
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /vms/{vm_id}/snapshots:
+    parameters:
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Vm]
+      operationId: createSnapshot
+      summary: 스냅샷 만들기 (13.5)
+      description: |
+        VM 디스크의 스냅샷을 만든다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 생성은 뒤에서 한다. 단계는 `queued` → `running`이고, 작업의 `resource_id`는 스냅샷 id다.
+
+        - 디스크만 담는다. 메모리 상태는 담지 않는다 (웹 API의 디스크 전용 스냅샷)
+        - Proxmox 스냅샷 이름은 `id`(`snap-…`)다. 사용자가 붙인 이름·설명은 Server에만 둔다. Infra는 사용자 문장을 다루지 않는다 (규약 11장)
+        - 켜진 VM에서도 찍는다. Proxmox가 게스트 에이전트로 VM 안의 파일시스템을 잠깐 멈춘 뒤 찍어서, 쓰다 만 파일이 담기지 않게 한다. 에이전트가 없으면 멈추지 않고 찍는다
+        - 개수 한도와 자동 스냅샷 시각은 Server가 정한다. 자동 스냅샷도 이 엔드포인트로 만든다
+        - 같은 노드에서 동시에 도는 스냅샷 작업 수는 Infra 설정으로 제한한다. 넘치면 `queued`로 기다리고 `queue_position`이 채워진다 (자정 자동 스냅샷이 몰릴 때)
+        - 접수 전에 동기로 하는 검사: 본문·id 형식(틀리면 400 `INVALID_RESOURCE_ID`), 멱등 키, 이 VM의 끝나지 않은 작업과 Proxmox 잠금(409 `INVALID_STATE`, 13.3과 같다), VM이 있는지(404·503, 13.3과 같다), 이 VM에 같은 이름의 스냅샷이 있는지(있으면 409 `ALREADY_EXISTS`, 규약 4.3)
+        - 작업 실패 code: `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 실패하거나 취소되면 만들다 만 스냅샷을 지운다. 지우기까지 실패하면 `error.details.cleanup`이 `failed`다 (규약 4.2)
+        - 작업 기록을 잃었으면 Server는 `GET /vms/{vm_id}`를 본다. `snapshots`에 id가 있으면 성공, `lock`이 있으면 잠시 뒤 다시 묻고, 둘 다 아니면 실패로 끝낸다
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SnapshotCreateRequest'
+            example:
+              id: snap-7qz3m8k2
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-7v8h9n0p2a3s
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /vms/{vm_id}/snapshots/{snap_id}:
+    parameters:
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/SnapId'
+      - $ref: '#/components/parameters/RequestId'
+    delete:
+      tags: [Vm]
+      operationId: deleteSnapshot
+      summary: 스냅샷 지우기 (13.5)
+      description: |
+        스냅샷을 지운다. VM 디스크의 지금 내용은 바뀌지 않는다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 삭제는 뒤에서 한다. 단계는 `queued` → `running`이고, 작업의 `resource_id`는 스냅샷 id다.
+
+        - 이 VM이나 스냅샷이 없으면 404 `RESOURCE_NOT_FOUND`다. 맡은 노드가 모두 답했을 때만 404이고, 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`이다 (규약 2.1). Server는 지우기 요청의 404를 이미 지워진 것으로 보고 성공으로 끝낸다 (13.2와 같다)
+        - 이 VM의 끝나지 않은 작업과 Proxmox 잠금은 409 `INVALID_STATE`다 (13.3과 같다)
+        - 작업 도중 스냅샷이 이미 사라졌으면 성공으로 끝낸다
+        - 작업 실패 code: `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 작업 기록을 잃었으면 Server는 `GET /vms/{vm_id}`를 본다. `snapshots`에 id가 없으면 성공, `lock`이 있으면 잠시 뒤 다시 묻고, id가 남아 있으면 지우기를 다시 보낸다
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-2s3d4f5g6h7j
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /vms/{vm_id}/snapshots/{snap_id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/SnapId'
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Vm]
+      operationId: restoreSnapshot
+      summary: 스냅샷으로 되돌리기 (13.5)
+      description: |
+        VM 디스크를 스냅샷을 찍은 때로 되돌린다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 되돌리기는 뒤에서 한다. 단계는 `queued` → `running`이고, 작업의 `resource_id`는 VM id다 (VM을 바꾸는 작업이라서).
+
+        - 꺼진 VM만 되돌린다. 켜져 있으면 409 `INVALID_STATE`다. Server가 먼저 끈다 (13.3)
+        - 되돌린 뒤에도 VM은 꺼진 채로 둔다. 메모리 상태가 없는 스냅샷이기 때문이다. 켜는 것은 Server가 한다 (13.3)
+        - 디스크 내용만 되돌린다. Proxmox 스냅샷은 VM 설정(vCPU·메모리·디스크 크기)도 함께 담지만, Infra는 되돌린 뒤 vCPU·메모리·디스크 크기를 되돌리기 전 값으로 다시 맞춘다. 스냅샷을 찍은 뒤 바꾼 사양(13.4)이 되살아나 Server의 사양·할당량과 어긋나지 않게 하려는 것이다
+        - 접수 전에 동기로 하는 검사: 멱등 키, 이 VM의 끝나지 않은 작업과 Proxmox 잠금(409 `INVALID_STATE`, 13.3과 같다), VM과 스냅샷이 있는지(404·503, 13.3과 같다), 전원(켜져 있으면 409 `INVALID_STATE`)
+        - 작업 실패 code: `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 작업 기록을 잃었으면 Server는 `GET /vms/{vm_id}`를 본다. `lock`이 있으면 잠시 뒤 다시 묻고, 없으면 같은 되돌리기를 다시 보낸다. VM이 꺼진 채라면 다시 되돌려도 결과가 같다
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-0p9n8m7k6y5t
                 status: queued
                 queue_position: 0
         '400':
@@ -815,6 +975,15 @@ components:
         type: string
         pattern: '^vm-[0-9a-hjkmnp-tv-z]{12}$'
       example: vm-k3m9x2p7q4ta
+    SnapId:
+      name: snap_id
+      in: path
+      required: true
+      description: 스냅샷 자원 id. Proxmox 스냅샷 이름과 같다
+      schema:
+        type: string
+        pattern: '^snap-[0-9a-hjkmnp-tv-z]{8}$'
+      example: snap-7qz3m8k2
   schemas:
     InternalError:
       type: object
@@ -1006,9 +1175,17 @@ components:
           type: integer
           minimum: 1
           description: 루트 디스크 크기 (GiB). 지금보다 작으면 422 `DISK_SHRINK_NOT_ALLOWED`다
+    SnapshotCreateRequest:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          pattern: '^snap-[0-9a-hjkmnp-tv-z]{8}$'
+          description: 만들 스냅샷의 자원 id. Proxmox 스냅샷 이름이 된다
     VmState:
       type: object
-      required: [id, node, vmid, power, vcpu, memory_mb, ssd_gb, lock, provisioned, restart_required, observed_at]
+      required: [id, node, vmid, power, vcpu, memory_mb, ssd_gb, lock, provisioned, restart_required, snapshots, observed_at]
       properties:
         id:
           type: string
@@ -1043,6 +1220,12 @@ components:
         restart_required:
           type: boolean
           description: 바꾼 vCPU·메모리(13.4)가 아직 적용되지 않아 VM을 다시 켜야 하는지. Proxmox에 적용 대기 값이 있으면 `true`다
+        snapshots:
+          type: array
+          description: 이 VM에 있는 스냅샷 id. Infra가 만든 이름(`snap-…`)만 담고, 순서는 정하지 않는다. 작업 기록을 잃었을 때 스냅샷 작업을 마무리하는 데 쓴다 (규약 4.2)
+          items:
+            type: string
+            pattern: '^snap-[0-9a-hjkmnp-tv-z]{8}$'
         observed_at:
           type: string
           format: date-time

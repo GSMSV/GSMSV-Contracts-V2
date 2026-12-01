@@ -91,7 +91,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 - 폴링 간격은 Server가 정한다. 작업 상태 조회는 Infra 메모리만 읽으므로 1~2초 간격이어도 Proxmox에 부담을 주지 않는다
 - 취소: `POST /jobs/{job_id}/cancel`. `queued`면 바로 `canceled`, `running`이면 다음 단계로 넘어가기 전에 멈추고 만들다 만 것을 정리한다. 이미 끝난 작업이면 현재 상태만 준다
 - **진실은 Server DB에 있다.** Infra의 작업 기록은 메모리에만 있다. 끝난 작업은 끝난 뒤 1시간 이상 남기고, Infra가 다시 뜨면 사라진다
-- `GET /jobs/{job_id}`가 404 `JOB_NOT_FOUND`이면, Server는 대상 자원의 실제 상태를 Infra에 물어 operation을 마무리한다 ([경계 6.1](../policies/kotlin-go-boundary.md#61-오래-걸리는-작업)). VM은 `GET /vms/{vm_id}`로 실제 상태를 묻는다. 만들기는 `provisioned`로 끝까지 마쳤는지 본다 (`lock`이 있으면 잠시 뒤 다시 묻고, `lock` 없이 `false`면 만들다 만 VM이라 지우기로 정리한다). 전원·사양은 `power`·`vcpu`·`memory_mb`·`ssd_gb`로 본다. 엔드포인트마다 자세한 방법은 명세에 있다
+- `GET /jobs/{job_id}`가 404 `JOB_NOT_FOUND`이면, Server는 대상 자원의 실제 상태를 Infra에 물어 operation을 마무리한다 ([경계 6.1](../policies/kotlin-go-boundary.md#61-오래-걸리는-작업)). VM은 `GET /vms/{vm_id}`로 실제 상태를 묻는다. 만들기는 `provisioned`로 끝까지 마쳤는지 본다 (`lock`이 있으면 잠시 뒤 다시 묻고, `lock` 없이 `false`면 만들다 만 VM이라 지우기로 정리한다). 전원·사양은 `power`·`vcpu`·`memory_mb`·`ssd_gb`로, 스냅샷 만들기·지우기는 `snapshots`로 본다. 엔드포인트마다 자세한 방법은 명세에 있다
 - Infra는 작업을 실패로 끝낼 때 만들다 만 것을 먼저 정리한다. 정리까지 실패하면 `error.details.cleanup`에 `failed`를 적는다
 
 ### 4.3 멱등 키
@@ -141,7 +141,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 | 409 | `ALREADY_EXISTS` | 같은 id의 인프라 객체가 이미 있다 |
 | 409 | `VMID_TAKEN` | 받은 VM 번호를 그 노드에서 이미 쓰고 있다 |
 | 409 | `PORT_TAKEN` | 받은 외부 포트를 다른 VM의 규칙이 쓰고 있다 |
-| 409 | `INVALID_STATE` | 지금 상태에서 할 수 없는 동작이다 (예: 만드는 중인 VM의 전원) |
+| 409 | `INVALID_STATE` | 지금 상태에서 할 수 없는 동작이다 (예: 만드는 중인 VM의 전원, 켜진 VM을 스냅샷으로 되돌리기) |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | 같은 멱등 키에 다른 본문이 왔다 |
 | 422 | `NODE_CAPACITY` | 그 노드에 자리가 없다 |
 | 422 | `TEMPLATE_NOT_FOUND` | 그 노드에 템플릿이 없다 |
@@ -225,8 +225,8 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 | 항목 | 정하는 곳 |
 |---|---|
 | 서비스 사이 인증의 방식과 자격증명 | 비공개 문서 (백엔드·Go 담당) |
-| VM 엔드포인트 (스냅샷·지표) | Go VM 엔진 구현 전 명세 PR |
+| VM 엔드포인트 (지표) | Go VM 엔진 구현 전 명세 PR |
 | 웹 API 방화벽 규칙의 기본 `action`(`accept`)과 허용 목록 안내. 기본 정책이 `ACCEPT`라 `accept`만으로는 효과가 없다 | Server·웹 담당 (명세 `PUT /network/vms/{vm_id}/firewall`) |
 | Kubernetes 테넌트, 원터치 배포·서버리스의 Server → Infra 호출 | 서비스 실행 환경을 정한 뒤 명세 PR |
 | 조정 간격 값 (7장) | 운영하며 정하는 설정값 |
-| VM 준비 확인(`networking` 단계)과 정상 종료(전원 `shutdown`·`reboot`)의 최대 대기 시간 | 실제 Proxmox 시험에서 재고 정하는 Infra 설정값 |
+| VM 준비 확인(`networking` 단계)과 정상 종료(전원 `shutdown`·`reboot`)의 최대 대기 시간, 노드마다 동시에 도는 스냅샷 작업 수 | 실제 Proxmox 시험에서 재고 정하는 Infra 설정값 |
