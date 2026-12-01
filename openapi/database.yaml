@@ -19,7 +19,7 @@ info:
     | 400 | `CONFIRMATION_MISMATCH` | 확인용 이름이 DB 이름과 다르다 |
     | 403 | `ACCESS_DENIED` | 볼 수는 있지만 그 동작 권한이 없다 (일반 팀원의 삭제·복원 등) |
     | 403 | `TEAM_NOT_APPROVED` | 승인 대기·거절된 팀은 DB를 만들 수 없다 |
-    | 409 | `CONFLICT` | 지금 상태에서는 할 수 없거나(만드는 중·삭제 중·실패한 DB의 이름 수정 등), 같은 DB가 동시에 바뀌었다. 다시 조회한 뒤 시도한다 |
+    | 409 | `CONFLICT` | 지금 상태에서는 할 수 없거나(만드는 중·삭제 중·복원 중·실패한 DB의 이름 수정 등), 같은 DB가 동시에 바뀌었다. 다시 조회한 뒤 시도한다 |
     | 409 | `NOT_SUPPORTED_FOR_DEDICATED` | 전용형에서는 지원하지 않는 동작이다 |
     | 409 | `EXTENSION_NOT_YET_AVAILABLE` | 아직 연장할 수 있는 시기가 아니다 |
     | 422 | `QUOTA_EXCEEDED` | 개수 한도 초과. `details`에 한도와 쓰는 개수 |
@@ -195,7 +195,7 @@ paths:
       summary: DB 이름 수정 (7.7)
       description: |
         사용자가 보는 이름(`name`)만 바꾼다. 서버 쪽 database·계정 이름(db id)은 그대로다.
-        만드는 중·삭제 중·실패한 DB이거나 같은 DB가 동시에 바뀌었으면 409 `CONFLICT`다. 정상 상태의 DB만 이름을 바꾼다.
+        만드는 중·삭제 중·복원 중·실패한 DB이거나 같은 DB가 동시에 바뀌었으면 409 `CONFLICT`다. 정상 상태의 DB만 이름을 바꾼다.
 
         권한: 개인 본인 / 팀 팀장·DevOps
       requestBody:
@@ -222,7 +222,7 @@ paths:
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
-          description: 만드는 중·삭제 중·실패한 DB이거나 동시에 바뀌었다 (`CONFLICT`)
+          description: 만드는 중·삭제 중·복원 중·실패한 DB이거나 동시에 바뀌었다 (`CONFLICT`)
           content:
             application/json:
               schema:
@@ -234,6 +234,7 @@ paths:
       description: |
         공유형은 database와 계정을 지운다. 파괴적 동작이라 `X-Confirm-Name`이 DB 이름과 정확히 같아야 한다.
         백업 파일은 7일 동안 남겨 관리자만 쓸 수 있게 한다 (11.12). 감사 로그를 남긴다.
+        만드는 중·삭제 중·복원 중인 DB는 409 `CONFLICT`다.
 
         권한: 개인 본인 / 팀 팀장·DevOps
       parameters:
@@ -250,6 +251,12 @@ paths:
           $ref: './components/common.yaml#/components/responses/Forbidden'
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          description: 만드는 중·삭제 중·복원 중인 DB다 (`CONFLICT`). 전용형이면 `NOT_SUPPORTED_FOR_DEDICATED`
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
   /api/v2/databases/{database_grn}/credentials:
     parameters:
       - $ref: '#/components/parameters/DatabaseGrn'
@@ -336,7 +343,7 @@ paths:
         409의 `code`는 셋 중 하나다.
         - `EXTENSION_NOT_YET_AVAILABLE`: 아직 연장할 수 있는 시기가 아니다
         - `NOT_SUPPORTED_FOR_DEDICATED`: 전용형이다 (1차는 공유형만 연장한다)
-        - `CONFLICT`: 연장할 수 없는 상태(만드는 중·삭제 중·실패)이거나 같은 DB가 동시에 바뀌었다
+        - `CONFLICT`: 연장할 수 없는 상태(만드는 중·삭제 중·복원 중·실패)이거나 같은 DB가 동시에 바뀌었다
 
         권한: 개인 본인 / 팀 팀원 전원
       responses:
@@ -439,6 +446,10 @@ paths:
         같은 DB에 덮어쓴다. 덮어쓰기 전에 지금 상태를 복원 직전 백업(`pre_restore`)으로 먼저 남긴다.
         파괴적 동작이라 `confirm_name`이 DB 이름과 정확히 같아야 한다. 감사 로그를 남긴다.
 
+        사용 중(`active`)인 DB만 복원한다. 요청을 받으면 DB 상태가 `restoring`이 되고, 작업이 끝나면 성공·실패와 관계없이 `active`로 돌아간다.
+        복원 중에는 같은 DB의 다른 복원·삭제·이름 수정·연장이 409 `CONFLICT`다.
+        복원 직전 백업을 만들지 못하면 덮어쓰지 않고 operation을 `failed`로 끝낸다.
+
         권한: 개인 본인 / 팀 팀장·DevOps
       requestBody:
         required: true
@@ -463,6 +474,12 @@ paths:
           $ref: './components/common.yaml#/components/responses/Forbidden'
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          description: 사용 중이 아니거나 이미 복원 중인 DB다 (`CONFLICT`). 전용형이면 `NOT_SUPPORTED_FOR_DEDICATED`
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
   /api/v2/admin/deleted-databases/{database_grn}/restore:
     parameters:
       - $ref: '#/components/parameters/DatabaseGrn'
@@ -583,8 +600,10 @@ components:
       description: 1차는 mysql. postgresql은 두 번째 단계다
     DatabaseStatus:
       type: string
-      enum: [creating, active, suspended, deleting, failed]
-      description: 상태 이름은 서버 구현과 함께 확정한다
+      enum: [creating, active, suspended, deleting, restoring, failed]
+      description: |
+        상태 이름은 서버 구현과 함께 확정한다.
+        `restoring`은 백업에서 복원하는 중이다 (7.12). 끝나면 `active`로 돌아간다
     CreateDatabaseRequest:
       type: object
       additionalProperties: false
