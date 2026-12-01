@@ -222,6 +222,7 @@ paths:
                 internal_ip: 192.0.2.10
                 purpose: 주문 API 운영
                 initialized: true
+                restart_required: false
                 ssh:
                   user: ubuntu
                   host: vm.example.com
@@ -382,7 +383,7 @@ paths:
         | `start` | 켠다 |
         | `stop` | 강제로 끈다 (전원 버튼을 길게 누른 것과 같다) |
         | `shutdown` | 운영체제에 종료를 요청한다 |
-        | `reboot` | 운영체제에 재시작을 요청한다 |
+        | `reboot` | 운영체제에 종료를 요청한 뒤 다시 켠다. 꺼진 VM이면 켠다. 바꾼 vCPU·RAM(4.12)이 이때 적용된다 |
 
         - 검사 순서: 상태 → 끝나지 않은 작업 → 만료 → 초기 설정
           - 만드는 중·만들기 실패면 409 `VM_NOT_READY`, 삭제 중이면 409 `CONFLICT`다
@@ -390,6 +391,9 @@ paths:
           - `start`·`reboot`는 만료로 정지된(`suspended`) VM에서 409 `VM_EXPIRED`다. 연장하면 다시 켤 수 있다
           - `stop`·`shutdown`·`reboot`는 초기 설정이 끝나지 않은(`initialized: false`) VM에서 409 `VM_INITIALIZING`이다. 초기 설정 중에 끄면 VM이 망가질 수 있다
         - Server는 지금 전원 상태를 묻지 않는다. 이미 켜진 VM에 `start`를 보내도 작업은 성공으로 끝난다
+        - 작업은 가상화 서버가 전원 상태를 보고할 때 끝난다. `start`는 켜졌을 때, `stop`·`shutdown`은 꺼졌을 때, `reboot`는 한 번 꺼진 뒤 다시 켜졌을 때다. 운영체제가 다 올라온 것까지는 기다리지 않는다
+        - `shutdown`·`reboot`에 운영체제가 정해진 시간(서버 설정) 안에 답하지 않으면 강제로 끄지 않고 작업이 실패한다. VM은 켜진 채로 남는다. 바로 꺼야 하면 `stop`을 보낸다
+        - `start`·`reboot`는 노드 자원이 모자라 켜지 못하면 작업이 실패한다 (늘린 RAM으로 켜는 경우 등). `reboot`에서 다시 켜지 못하면 VM은 꺼진 채로 남는다
         - 관리자의 개인 VM도 만료 검사를 면제하지 않는다
         - 사용자마다 분당 10회(서버 설정)를 넘으면 429 `RATE_LIMITED`다
 
@@ -496,8 +500,13 @@ paths:
         - 한도는 늘어나는 양만 센다 ([27번 3장](../policies/quota.md)). 줄이는 값은 한도 검사를 거치지 않는다. 이미 한도를 넘은 자원을 더 늘리면 `OVER_QUOTA_LEGACY`다
         - 관리자의 개인 VM에는 1인 한도와 일반 몫을 적용하지 않는다. 팀 VM은 관리자가 바꿔도 팀 할당량을 적용한다
         - 노드를 옮기지 않는다. 그 VM이 있는 노드에 늘어나는 양이 들어가지 않으면 `NO_NODE_CAPACITY`다
-        - 응답·상세의 `spec`은 작업이 성공한 뒤에 바뀐다. 실패하면 사양은 그대로이고 operation `error`에 이유가 들어간다
-        - **(미정)** vCPU·RAM을 켜진 채로 바꿀 수 있는지(핫플러그)와 재부팅이 필요하다는 안내. 내부 API 사양 변경(13.4)을 명세할 때 정한다
+        - 적용 시점
+          - SSD는 켜진 채로 바로 늘어난다. 루트 파티션과 파일시스템은 다음 부팅 때 cloud-init이 넓힌다
+          - vCPU·RAM은 켜진 VM에 바로 들어가지 않는다 (핫플러그를 쓰지 않는다). 전원 제어(4.10)의 `reboot`나, 끈 뒤 `start`로 다시 켜면 적용된다. VM 안에서 한 재부팅(`sudo reboot` 등)으로는 적용되지 않는다
+          - 적용을 기다리는 동안 상세의 `restart_required`가 `true`다. 화면은 이 값으로 "웹에서 재시작하거나 끈 뒤 켜면 적용됩니다" 안내를 보인다
+          - 꺼진 VM은 다음에 켤 때 새 사양으로 켜진다. `restart_required`는 `false`다
+          - vCPU·RAM의 노드 자리는 접수 때 검사하지만, 다시 켤 때 노드 자원이 모자라면 켜기가 실패할 수 있다 (4.10)
+        - 응답·상세의 `spec`은 작업이 끝난 뒤에 바뀐다. 실패하면 operation `error`에 이유가 들어가고 되돌리지 않는다. SSD를 먼저 늘리므로 SSD만 늘어난 채 실패할 수 있고, 이때 `spec`은 실제로 적용된 값이다
 
         권한: 개인 VM은 본인, 팀 VM은 팀장·DevOps, 관리자 (동작 `resize`)
       requestBody:
@@ -898,7 +907,7 @@ components:
         action:
           type: string
           enum: [start, stop, shutdown, reboot]
-          description: '`start` 켜기, `stop` 강제 끄기, `shutdown` 운영체제 종료, `reboot` 운영체제 재시작'
+          description: '`start` 켜기, `stop` 강제 끄기, `shutdown` 운영체제 종료, `reboot` 운영체제 종료 뒤 다시 켜기(꺼져 있으면 켜기)'
     ExtendVmResponse:
       type: object
       required: [expires_at, previous_expires_at]
@@ -1212,7 +1221,7 @@ components:
         created_at: { type: string, format: date-time }
     VmDetail:
       type: object
-      required: [grn, id, name, owner, status, power_state, image, spec, usage, internal_ip, purpose, initialized, ssh, auto_snapshot, snapshots, port_forwards, domains, firewall_rules, created_by, created_at, updated_at, expires_at, permissions]
+      required: [grn, id, name, owner, status, power_state, image, spec, usage, internal_ip, purpose, initialized, restart_required, ssh, auto_snapshot, snapshots, port_forwards, domains, firewall_rules, created_by, created_at, updated_at, expires_at, permissions]
       properties:
         grn:
           type: string
@@ -1232,6 +1241,11 @@ components:
         initialized:
           type: boolean
           description: 가상화 서버가 보고한 cloud-init 완료 여부를 저장한 값
+        restart_required:
+          type: boolean
+          description: |
+            사양 변경(4.12)으로 바꾼 vCPU·RAM이 다시 켜기를 기다린다 (실시간 값, `power_state`와 같은 캐시).
+            전원 제어의 `reboot`나 끈 뒤 `start`로 풀린다. 가상화 서버에서 값을 받지 못했으면(`power_state: unknown`) `false`다
         ssh: { $ref: '#/components/schemas/VmSsh' }
         auto_snapshot:
           type: boolean
