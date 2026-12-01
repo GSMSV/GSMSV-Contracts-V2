@@ -1,0 +1,559 @@
+openapi: 3.1.0
+info:
+  title: GSMSV v2 App Service API
+  version: 0.1.0
+  description: |
+    원터치 배포 앱 안의 서비스 목록·만들기·상세·수정·삭제 (8.40·8.8·8.41·8.9·8.10).
+
+    - 규칙의 원본은 [22번 권한 판단](../rules/authorization.md), [23번 자원 이름 규칙](../rules/resource-naming.md), [원터치 배포](../services/one-touch-deploy.md)다
+    - 서비스(`service-…`)는 앱의 하위 자원이다. GRN이 없고 `id`만 가진다. 화면에 전체 표기가 필요하면 프론트가 `{앱 GRN}/{서비스 id}`로 잇는다
+    - 부모 앱 GRN 없이 서비스 id만으로 찾는 API는 없다. 실제 부모가 다른 서비스 id는 404다
+    - JSON 칸 이름은 snake_case, enum 값은 소문자다
+    - 오류 본문은 공통 형식 `{ code, message, request_id, details? }`다. 아래에 적지 않은 공통 오류(400·401·404)도 모든 API에 해당한다
+    - 조회는 개인 본인 / 팀 팀원 전원, 만들기·수정·삭제는 개인 본인 / 팀 팀장·DevOps다. 관리자는 공통 관리자 규칙을 따른다
+    - 팀 상태 제한: 승인 대기·거절·해체 중(`dissolving`) 팀의 앱에는 서비스를 만들 수 없다 (403 `TEAM_NOT_APPROVED`). 해체 요청 중(`dissolution_requested`)은 막지 않는다
+    - `permissions` 키는 현재 서버의 동작 이름 소문자(`view`, `update`, `delete`)를 쓴다
+
+    서비스 종류
+
+    - `web`: 공개 주소를 받을 수 있는 웹 서버. 요청이 10분 없으면 잠든다
+    - `worker`: 공개 주소 없이 계속 도는 프로세스. 잠들지 않는다
+    - 종류는 만든 뒤 바꿀 수 없다. 다른 종류가 필요하면 서비스를 새로 만든다
+    - 정해진 시각에 도는 작업(크론) 종류는 없다. 60초 안에 끝나는 작업은 [서버리스](../services/serverless.md) 예약 트리거를, 더 긴 작업은 워커 안의 스케줄러나 VM을 쓴다
+
+    칸(서비스 × 환경)
+
+    - 칸은 하위 자원이 아니라 설정값과 부품이다. 자기 id가 없고 (서비스 id, 환경 id)로 가리킨다
+    - 서비스를 만들면 앱의 모든 환경에 칸이 하나씩 생긴다 (한 트랜잭션). 새 칸의 메모리는 512 MiB다
+    - 새 칸들의 메모리를 더해 소유자의 메모리 할당량(개인 2 GiB, 팀 4 GiB)을 넘으면 422 `QUOTA_EXCEEDED`다
+    - 워커는 production 칸에서만 기본으로 돈다. 그래서 워커를 만들면 production 칸 하나가 상시 실행 칸 한도(개인 1개, 팀 2개)에 들어가고, 넘으면 422 `QUOTA_EXCEEDED`다
+    - 서비스를 지우면 모든 환경의 그 칸(컨테이너·변수·배포 기록·로그)을 정리한다
+    - 칸 조회·칸 설정 수정 API는 이 명세 범위 밖이다 (후속 계약)
+
+    서비스 API가 쓰는 오류 `code`
+
+    | 상태 | code | 뜻 |
+    |---|---|---|
+    | 400 | `VALIDATION_FAILED` | 본문 형식 오류. 공개 web인데 `subdomain`이 없음, 서브도메인 예약어·형식 오류(`details.fields[].reason`은 `reserved`·`invalid_format`), 로그인 정보 없이 레지스트리 주소 변경 포함 |
+    | 400 | `UNKNOWN_FIELD` | 정하지 않은 칸을 보냈다. 수정 요청의 `type` 포함 |
+    | 400 | `CONFIRMATION_MISMATCH` | 삭제 확인 이름이 서비스 이름과 다르다 |
+    | 403 | `ACCESS_DENIED` | 볼 수는 있지만 그 동작 권한이 없다 |
+    | 403 | `TEAM_NOT_APPROVED` | 승인 대기·거절·해체 중 팀의 앱에 만들려 했다 |
+    | 404 | `RESOURCE_NOT_FOUND` | 앱·서비스가 없거나 볼 수 없다. 이 앱 소유자의 것이 아닌 GitHub 연결, 그 연결로 볼 수 없는 저장소도 같다 |
+    | 409 | `ALREADY_EXISTS` | 같은 앱 안의 서비스 이름 중복, 이미 쓰는 서브도메인 |
+    | 409 | `CONFLICT` | 삭제 중(`deleting`)인 서비스를 고치거나 다시 지우려 했다. 고른 GitHub 연결이 `connected`가 아니다 |
+    | 422 | `QUOTA_EXCEEDED` | 앱당 서비스 5개, 새 칸 메모리 합계, 상시 실행 칸 수가 한도를 넘는다 |
+servers:
+  - url: https://{host}
+    variables:
+      host:
+        default: example.com
+security:
+  - accessToken: []
+tags:
+  - name: App Service
+    description: 앱 안의 서비스
+paths:
+  /api/v2/apps/{app_grn}/services:
+    parameters:
+      - $ref: './app.yaml#/components/parameters/AppGrn'
+    get:
+      tags: [App Service]
+      operationId: listAppServices
+      summary: 서비스 목록 (8.40)
+      description: |
+        앱의 서비스만 따로 받는다. 만든 순서다. 앱당 서비스는 5개라 보통 한 장이다.
+        삭제 중인 서비스도 `status: deleting`으로 들어 있다.
+
+        권한: 개인 본인 / 팀 팀원 전원
+      parameters:
+        - $ref: './components/common.yaml#/components/parameters/Cursor'
+        - $ref: './components/common.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 서비스 목록
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServicePage'
+              example:
+                items:
+                  - id: service-6b1n5m9k
+                    name: backend
+                    type: web
+                    status: active
+                    source: { type: github, connection_id: ghc-4p8w2k9m1xza, repo: example-org/welcome, root_dir: backend, watch_paths: ['backend/**'] }
+                    created_at: '2026-10-29T09:00:00Z'
+                    updated_at: '2026-10-29T09:00:00Z'
+                  - id: service-3k7m1q5z
+                    name: mailer
+                    type: worker
+                    status: active
+                    source: { type: image, image: 'registry.example.com/example-org/mailer:1.2', has_registry_auth: true }
+                    created_at: '2026-10-30T09:00:00Z'
+                    updated_at: '2026-10-30T09:00:00Z'
+                next_cursor: null
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+    post:
+      tags: [App Service]
+      operationId: createAppService
+      summary: 서비스 만들기 (8.8)
+      description: |
+        서비스와 앱의 모든 환경의 칸을 한 트랜잭션에서 만든다.
+        `source.type=github`이면 서버가 `connection_id`의 GitHub 연결이 이 앱과 같은 소유자(팀 앱은 그 팀, 개인 앱은 본인)의 것인지,
+        `repo`를 그 연결로 볼 수 있는지 GitHub에 다시 확인한다. 확인 실패는 모두 404다 (있는지 드러내지 않는다).
+        연결이 `connected`가 아니면(연결 중·실패·중지·끊김) 409 `CONFLICT`다.
+
+        권한: 개인 본인 / 팀 팀장·DevOps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateServiceRequest'
+            example:
+              name: backend
+              type: web
+              source: { type: github, connection_id: ghc-4p8w2k9m1xza, repo: example-org/welcome, root_dir: backend, watch_paths: ['backend/**'] }
+              public: true
+              subdomain: welcome-api
+              healthcheck_path: /actuator/health
+              pre_deploy_command: java -jar app.jar --migrate
+      responses:
+        '201':
+          description: 서비스와 모든 환경의 칸을 만들었다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCreated'
+              example: { id: service-6b1n5m9k, name: backend, type: web }
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ServiceConflict'
+        '422':
+          $ref: '#/components/responses/QuotaExceeded'
+  /api/v2/apps/{app_grn}/services/{service_id}:
+    parameters:
+      - $ref: './app.yaml#/components/parameters/AppGrn'
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      tags: [App Service]
+      operationId: getAppService
+      summary: 서비스 상세 (8.41)
+      description: |
+        서비스 하나의 설정을 준다. 비공개 레지스트리 로그인 정보는 돌려주지 않고 `source.has_registry_auth`로 저장 여부만 알려 준다.
+
+        권한: 개인 본인 / 팀 팀원 전원
+      responses:
+        '200':
+          description: 서비스 상세
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceDetail'
+              example:
+                id: service-6b1n5m9k
+                name: backend
+                type: web
+                status: active
+                source: { type: github, connection_id: ghc-4p8w2k9m1xza, repo: example-org/welcome, root_dir: backend, watch_paths: ['backend/**'] }
+                start_command: null
+                public: true
+                subdomain: welcome-api
+                healthcheck_path: /actuator/health
+                pre_deploy_command: java -jar app.jar --migrate
+                pre_deploy_timeout_sec: 600
+                created_at: '2026-10-29T09:00:00Z'
+                updated_at: '2026-10-29T09:00:00Z'
+                permissions: { view: true, update: true, delete: true }
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+    patch:
+      tags: [App Service]
+      operationId: updateAppService
+      summary: 서비스 수정 (8.9)
+      description: |
+        보낸 칸만 바꾼다. 값을 지우려면 null을 보낸다. 서비스 종류(`type`)는 바꿀 수 없다 (보내면 400 `UNKNOWN_FIELD`).
+        비공개 web을 공개로 바꿀 때는 같은 요청에 `subdomain`이 있어야 한다. worker에 `public: true`나 `subdomain`을 보내면 400 `VALIDATION_FAILED`다.
+        소스를 바꾸면 8.8과 같이 GitHub 연결·저장소를 다시 확인하고(연결이 `connected`가 아니면 409 `CONFLICT`), 저장소 변경은 감사 로그에 남긴다.
+        삭제 중인 서비스는 고칠 수 없다 (409 `CONFLICT`).
+
+        **설정 파일이 우선한다**: 저장소에 GSMSV 설정 파일이 있으면 그 배포에 한해 파일 값이 여기서 저장한 값보다 우선한다.
+        응답의 `overridden_by_config_file`은 1차에는 항상 빈 배열이다. 빈 배열이 "덮어쓰는 칸이 없다"는 보증은 아니다.
+
+        비공개 레지스트리 로그인 정보(`source.registry_auth`)
+        - 이미지 소스를 보내면서 `registry_auth`를 빼면 저장된 값을 그대로 두고, `null`이면 지운다. 소스 종류를 이미지가 아닌 것으로 바꾸면 저장된 값을 지운다
+        - 저장된 값은 저장할 때의 레지스트리 주소(이미지 이름의 앞부분)에만 쓴다. 레지스트리 주소가 바뀌는데 새 `registry_auth`나 `null`이 없으면 400 `VALIDATION_FAILED`다 (`details.fields[].field`는 `source.registry_auth`)
+        - 넣기·바꾸기·지우기는 감사 로그에 남기고, 값은 남기지 않는다
+
+        권한: 개인 본인 / 팀 팀장·DevOps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateServiceRequest'
+            example:
+              start_command: java -Xmx384m -jar app.jar
+      responses:
+        '200':
+          description: 바꾼 뒤의 서비스 상세. 상세 조회(8.41)와 같은 칸에 `overridden_by_config_file`을 더한다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateServiceResponse'
+              example:
+                id: service-6b1n5m9k
+                name: backend
+                type: web
+                status: active
+                source: { type: github, connection_id: ghc-4p8w2k9m1xza, repo: example-org/welcome, root_dir: backend, watch_paths: ['backend/**'] }
+                start_command: java -Xmx384m -jar app.jar
+                public: true
+                subdomain: welcome-api
+                healthcheck_path: /actuator/health
+                pre_deploy_command: java -jar app.jar --migrate
+                pre_deploy_timeout_sec: 600
+                created_at: '2026-10-29T09:00:00Z'
+                updated_at: '2026-11-02T09:00:00Z'
+                permissions: { view: true, update: true, delete: true }
+                overridden_by_config_file: []
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ServiceConflict'
+    delete:
+      tags: [App Service]
+      operationId: deleteAppService
+      summary: 서비스 삭제 (8.10)
+      description: |
+        이름 확인 뒤 `service.delete` 비동기 작업을 시작하고 서비스 상태를 `deleting`으로 바꾼다.
+        모든 환경의 그 칸(컨테이너·변수·배포 기록·로그)을 정리한다. production 서브도메인은 작업이 끝나면 해제한다.
+        작업이 끝날 때까지 목록·상세에 `deleting`으로 보이고, 끝나면 404다. 이미 삭제 중이면 409 `CONFLICT`다.
+
+        권한: 개인 본인 / 팀 팀장·DevOps
+      parameters:
+        - $ref: '#/components/parameters/ConfirmServiceName'
+      responses:
+        '202':
+          description: 삭제 작업을 시작했다. resource.status는 deleting이다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceOperationResponse'
+              example:
+                operation: { id: op-7k2m9x4p8q3z, type: service.delete, status: queued, stage: queued }
+                resource: { id: service-6b1n5m9k, status: deleting }
+        '400':
+          description: 요청 또는 확인 이름 오류 (`CONFIRMATION_MISMATCH` 포함)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          description: 이미 삭제 중이다 (`CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+components:
+  securitySchemes:
+    accessToken:
+      $ref: './components/common.yaml#/components/securitySchemes/accessToken'
+  parameters:
+    ServiceId:
+      name: service_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^service-[0-9a-hjkmnp-tv-z]{8}$'
+      example: service-6b1n5m9k
+    ConfirmServiceName:
+      name: X-Confirm-Name
+      in: header
+      required: true
+      description: 서비스의 현재 이름을 퍼센트 인코딩한 값. 디코딩 뒤 정확히 비교한다
+      schema:
+        type: string
+  responses:
+    ServiceConflict:
+      description: |
+        같은 앱 안의 서비스 이름 중복 또는 이미 쓰는 서브도메인 (`ALREADY_EXISTS`). 점유자는 알려 주지 않는다.
+        고른 GitHub 연결이 `connected`가 아니거나, 수정할 때 서비스가 삭제 중이면 `CONFLICT`다
+      content:
+        application/json:
+          schema:
+            $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+    QuotaExceeded:
+      description: 앱당 서비스 개수, 메모리 할당량, 상시 실행 칸 수 가운데 하나를 넘는다 (`QUOTA_EXCEEDED`). `details`에 한도와 쓰는 양
+      content:
+        application/json:
+          schema:
+            $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+  schemas:
+    ServiceName:
+      type: string
+      minLength: 1
+      maxLength: 30
+      description: 앞뒤 공백을 지운 뒤 1~30자. 같은 앱 안에서 겹칠 수 없다
+    ServiceType:
+      type: string
+      enum: [web, worker]
+      description: 만든 뒤 바꿀 수 없다
+    ServiceStatus:
+      type: string
+      enum: [active, deleting]
+      description: 서비스 수명 상태. 실행 상태(칸 상태)가 아니다
+    Subdomain:
+      type: string
+      minLength: 3
+      maxLength: 63
+      pattern: '^(?!.*--)[a-z][a-z0-9-]*[a-z0-9]$'
+      description: |
+        production 칸의 서브도메인. 형식은 [서브도메인 확인](./app.yaml)과 같다.
+        앱 배포 이름 공간 전체에서 유일하고, 저장할 때 서버가 다시 검사한다. 예약어는 400 `VALIDATION_FAILED`(`reserved`),
+        이미 쓰는 이름은 409 `ALREADY_EXISTS`이고, 동시에 저장하면 늦은 요청이 409를 받는다.
+        만료 정지와 3일 유예 중에도 점유를 유지하고, 서비스 삭제 작업이 끝나면 해제한다
+    GithubSource:
+      type: object
+      additionalProperties: false
+      required: [type, connection_id, repo]
+      properties:
+        type: { const: github }
+        connection_id:
+          type: string
+          description: |
+            GSMSV의 GitHub 연결 id(`ghc-…`). GitHub의 숫자 설치 id가 아니다. 팀 앱은 그 팀의 연결만, 개인 앱은 본인의 연결만 쓴다.
+            형식은 GitHub 연결 명세를 따른다
+        repo:
+          type: string
+          pattern: '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
+          description: '`owner/repo`'
+        root_dir:
+          type: [string, 'null']
+          description: 모노레포 안의 폴더. 없으면 저장소 맨 위
+        watch_paths:
+          type: array
+          items: { type: string }
+          description: 이 경로가 바뀔 때만 다시 배포한다. 비면 모든 변경에 배포한다
+    RegistryAuth:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      writeOnly: true
+      description: |
+        비공개 레지스트리 로그인 정보. 저장 뒤 어떤 응답에도 다시 보여 주지 않는다. 서비스마다 따로 저장하고, 넣기·바꾸기·지우기는 감사 로그에 남기되 값은 남기지 않는다.
+        계정 비밀번호 대신 읽기 전용 토큰을 넣는다 (예 Docker Hub의 읽기 전용 액세스 토큰, GitHub Container Registry의 `read:packages` 토큰)
+      properties:
+        username: { type: string, minLength: 1 }
+        password: { type: string, minLength: 1, description: 비밀번호 또는 액세스 토큰 }
+    ImageSource:
+      type: object
+      additionalProperties: false
+      required: [type, image]
+      description: 요청용 이미지 소스
+      properties:
+        type: { const: image }
+        image:
+          type: string
+          minLength: 1
+          description: 컨테이너 이미지 참조 (예 `registry.example.com/team/app:1.0`). 앞부분이 레지스트리 주소다
+        registry_auth:
+          oneOf:
+            - $ref: '#/components/schemas/RegistryAuth'
+            - type: 'null'
+          description: 만들 때는 비공개 레지스트리일 때만 보낸다. 수정할 때 빼면 그대로 두고 `null`이면 지운다
+    ImageSourceView:
+      type: object
+      additionalProperties: false
+      required: [type, image, has_registry_auth]
+      description: 응답용 이미지 소스. 로그인 정보 값과 사용자 이름은 들어 있지 않다
+      properties:
+        type: { const: image }
+        image: { type: string }
+        has_registry_auth:
+          type: boolean
+          description: 로그인 정보가 저장돼 있는지
+    ArchiveSource:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { const: archive }
+      description: 압축 파일(최대 100 MiB)은 서비스를 만들 때가 아니라 배포할 때 올린다 (배포 API, 후속 계약)
+    ServiceSource:
+      description: 요청용 소스
+      oneOf:
+        - $ref: '#/components/schemas/GithubSource'
+        - $ref: '#/components/schemas/ImageSource'
+        - $ref: '#/components/schemas/ArchiveSource'
+      discriminator:
+        propertyName: type
+        mapping:
+          github: '#/components/schemas/GithubSource'
+          image: '#/components/schemas/ImageSource'
+          archive: '#/components/schemas/ArchiveSource'
+    ServiceSourceView:
+      description: 응답용 소스
+      oneOf:
+        - $ref: '#/components/schemas/GithubSource'
+        - $ref: '#/components/schemas/ImageSourceView'
+        - $ref: '#/components/schemas/ArchiveSource'
+      discriminator:
+        propertyName: type
+        mapping:
+          github: '#/components/schemas/GithubSource'
+          image: '#/components/schemas/ImageSourceView'
+          archive: '#/components/schemas/ArchiveSource'
+    ServiceSettings:
+      type: object
+      properties:
+        start_command:
+          type: [string, 'null']
+          description: 없으면 빌드 도구가 정한다
+        public:
+          type: boolean
+          description: 공개 주소 여부. web만 true가 될 수 있다
+        subdomain:
+          oneOf:
+            - $ref: '#/components/schemas/Subdomain'
+            - type: 'null'
+          description: 공개 web이면 필수. production 칸의 서브도메인이고, 다른 환경 칸은 자동 주소를 쓴다. worker는 null이다
+        healthcheck_path:
+          type: [string, 'null']
+          pattern: '^/'
+          description: 새 배포가 이 경로에서 2xx를 줄 때까지 옛 배포를 유지한다 (최대 300초)
+        pre_deploy_command:
+          type: [string, 'null']
+          description: 빌드와 배포 사이 한 번 실행한다 (마이그레이션 등). 실패하면 배포를 중단한다
+        pre_deploy_timeout_sec:
+          type: integer
+          minimum: 1
+          maximum: 1800
+          default: 600
+    CreateServiceRequest:
+      allOf:
+        - $ref: '#/components/schemas/ServiceSettings'
+        - type: object
+          required: [name, type, source]
+          properties:
+            name: { $ref: '#/components/schemas/ServiceName' }
+            type: { $ref: '#/components/schemas/ServiceType' }
+            source: { $ref: '#/components/schemas/ServiceSource' }
+        - if:
+            required: [type, public]
+            properties: { type: { const: web }, public: { const: true } }
+          then:
+            required: [subdomain]
+        - if:
+            required: [type]
+            properties: { type: { const: worker } }
+          then:
+            properties:
+              public: { const: false }
+              subdomain: { type: 'null' }
+      unevaluatedProperties: false
+    UpdateServiceRequest:
+      allOf:
+        - $ref: '#/components/schemas/ServiceSettings'
+        - type: object
+          minProperties: 1
+          properties:
+            name: { $ref: '#/components/schemas/ServiceName' }
+            source: { $ref: '#/components/schemas/ServiceSource' }
+      unevaluatedProperties: false
+    ServiceCreated:
+      type: object
+      required: [id, name, type]
+      properties:
+        id: { type: string, pattern: '^service-[0-9a-hjkmnp-tv-z]{8}$' }
+        name: { type: string }
+        type: { $ref: '#/components/schemas/ServiceType' }
+    ServiceSummary:
+      type: object
+      required: [id, name, type, status, source, created_at, updated_at]
+      properties:
+        id: { type: string, pattern: '^service-[0-9a-hjkmnp-tv-z]{8}$' }
+        name: { type: string }
+        type: { $ref: '#/components/schemas/ServiceType' }
+        status: { $ref: '#/components/schemas/ServiceStatus' }
+        source: { $ref: '#/components/schemas/ServiceSourceView' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ServicePermissions:
+      type: object
+      description: 요청자가 할 수 있는 동작. 프론트의 표시용이며 서버 권한 검사와 별개다
+      required: [view, update, delete]
+      properties:
+        view: { type: boolean }
+        update: { type: boolean }
+        delete: { type: boolean }
+      additionalProperties: { type: boolean }
+    ServiceDetail:
+      allOf:
+        - $ref: '#/components/schemas/ServiceSummary'
+        - $ref: '#/components/schemas/ServiceSettings'
+        - type: object
+          required: [start_command, public, subdomain, healthcheck_path, pre_deploy_command, pre_deploy_timeout_sec, permissions]
+          properties:
+            permissions: { $ref: '#/components/schemas/ServicePermissions' }
+    UpdateServiceResponse:
+      allOf:
+        - $ref: '#/components/schemas/ServiceDetail'
+        - type: object
+          required: [overridden_by_config_file]
+          properties:
+            overridden_by_config_file:
+              type: array
+              items: { type: string }
+              description: 설정 파일이 덮어쓰는 칸 이름. 1차는 항상 빈 배열이고, 빈 배열이 덮어쓰는 칸이 없다는 보증은 아니다
+    ServicePage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ServiceSummary' }
+        next_cursor:
+          type: [string, 'null']
+    ServiceOperationResponse:
+      type: object
+      required: [operation, resource]
+      properties:
+        operation:
+          $ref: './operation.yaml#/components/schemas/OperationRef'
+        resource:
+          type: object
+          required: [id, status]
+          properties:
+            id: { type: string, pattern: '^service-[0-9a-hjkmnp-tv-z]{8}$' }
+            status: { $ref: '#/components/schemas/ServiceStatus' }
