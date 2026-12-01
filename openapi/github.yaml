@@ -1,0 +1,674 @@
+openapi: 3.1.0
+info:
+  title: GSMSV v2 GitHub Connection API
+  version: 0.1.0
+  description: |
+    GitHub 앱 설치를 GSMSV 개인·팀 소유자에 연결하고, 그 연결로 볼 수 있는 저장소·브랜치 목록을 준다
+    (원터치 배포 Deployment 8.35·8.37·8.39, 원터치 배포 25번 4.1·4.5).
+
+    **이 API는 GitHub 앱 설치 연결이다.** 사용자 개인 GitHub 신원을 연결해 push 발신자를 식별하는 기능
+    ([User Connections](./user.yaml))과는 다른 자원이다. 두 기능은 서로 참조하지 않는다.
+
+    - 규칙의 원본은 [22번 권한 판단](../rules/authorization.md), [23번 자원 이름 규칙](../rules/resource-naming.md),
+      [원터치 배포](../services/one-touch-deploy.md)다
+    - GitHub 연결(`ghc-…`, 뒤에 무작위 12자)은 GRN이 없다. 소유자(개인 또는 팀)의 id와 함께 쓴다
+      ([상수 값](../constants/resource-id.md))
+    - JSON 칸 이름은 snake_case, enum 값은 소문자다
+    - 오류 본문은 공통 형식 `{ code, message, request_id, details? }`다. 아래에 적지 않은 공통 오류(400·401·404)도 모든 API에 해당한다
+    - `permissions` 키 형식은 아직 결정 중이다. 이 명세에는 역할만 적고, 응답에 `permissions` 객체를 두지 않는다
+      ([API 규칙 3장](../rules/api-rules.md))
+
+    ## 연결 모델
+
+    - GSMSV는 GitHub 설치를 직접 소유하지 않고 **연결(connection)**을 자원으로 둔다. 연결마다 소유자는 하나(개인 또는 팀)다
+    - 같은 소유자에게 같은 GitHub 설치의 연결은 하나뿐이다(유니크). 콜백에서 확인한 설치가 이미 같은 소유자의 다른 연결에
+      쓰이고 있으면, 이번 시도로 만든 자리표시 연결은 지우고 기존 연결을 그대로 쓴다(다시 연결한 것과 같다)
+    - 다시 연결(reconnect)은 기존 연결에서 시작하고 `connecting` → `connected` 단계를 밟는다. 바로 성공으로 처리하지 않는다
+    - 연결이 쓰던 GitHub 설치가 바뀌어도(예: 다시 설치) 연결 id는 그대로다. 연결을 끊은 뒤 다시 연결하면 새 id가 된다
+
+    ## 연결할 수 있는 사람
+
+    콜백의 `installation_id`는 믿지 않는다(GitHub 문서가 위조 가능성을 경고한다). GitHub 사용자 토큰으로 사람을 확인한다.
+
+    - 개인 계정 설치: 설치된 계정이 콜백에서 확인한 본인의 GitHub 계정일 때만 연결한다
+    - 조직 계정 설치: 그 조직의 관리자만 연결한다
+    - 팀 연결: 위 조건을 만족하고 그 팀의 팀장·DevOps여야 한다. 다시 연결할 때도 같다
+    - 콜백에서 확인한 GitHub 계정이 사용자가 따로 연결해 둔 개인 GitHub 신원([User Connections](./user.yaml))과
+      같아야 하는 것은 아니다. 두 기능은 독립적으로 동작한다
+
+    ## 권한
+
+    | 동작 | 개인 연결 | 팀 연결 |
+    |---|---|---|
+    | 연결 정보 보기 (연결한 사람, GitHub 계정, 상태, 연결 시각) | 본인 | 팀원 전원 |
+    | 저장소·브랜치 목록 | 본인 | 팀장·DevOps |
+    | 연결 시작·다시 연결 | 본인 | 팀장·DevOps (위 "연결할 수 있는 사람" 조건 포함) |
+    | 연결 끊기 | 본인 | 팀장·DevOps, 또는 그 연결을 시작한 사람 (팀을 나갔거나 역할이 바뀌어도 끊을 수 있다) |
+
+    - 이유: 원터치 배포는 VM처럼 팀원이 서비스를 설정하지 않으므로, 팀원은 누가 어느 GitHub 계정을 연결했는지만 보면 된다
+
+    ## 상태
+
+    | 상태 | 쓸 수 있나 | 들어오는 경우 |
+    |---|---|---|
+    | `connecting` | 아니오 | 연결 시작, 다시 연결 |
+    | `connected` | 예 | 콜백 검증 성공, GitHub에서 중지 해제(`unsuspend`) |
+    | `failed` | 아니오 (다시 연결 필요) | 5분 안에 끝나지 않음, 콜백 검증 실패 |
+    | `suspended` | 아니오 | GitHub 웹훅 `suspend` |
+    | `disconnected` | 아니오 (다시 설치 필요) | GitHub 웹훅 `deleted` |
+
+    - GitHub 쪽 설치 상태 변화(중지·중지 해제·삭제)는 같은 설치를 쓰는 모든 연결에 함께 반영한다.
+      그 웹훅을 받는 경로는 이 명세 범위 밖이다(후속 계약)
+    - `connected`가 아닌 연결로 저장소·브랜치 목록을 요청하면 409 `CONFLICT`다
+
+    ## 앱(서비스 소스)과의 관계
+
+    - 앱과 같은 소유자의 연결만 [서비스 소스](./app-service.yaml)로 쓸 수 있다
+    - 연결이 `failed`·`suspended`·`disconnected`가 되어도 그 연결을 쓰는 서비스는 계속 실행하고 새 배포만 멈춘다
+    - 앱이 쓰고 있는 연결도 끊을 수 있다. 끊은 뒤 다시 연결하면 새 id가 되므로 서비스는 소스를 다시 골라야 한다
+
+    GitHub Connection API가 쓰는 오류 `code`
+
+    | 상태 | code | 뜻 |
+    |---|---|---|
+    | 400 | `VALIDATION_FAILED` | `redirect`가 `/`로 시작하는 상대 경로가 아니다 |
+    | 403 | `ACCESS_DENIED` | 볼 수는 있지만 그 동작 권한이 없다 |
+    | 404 | `RESOURCE_NOT_FOUND` | 연결이 없거나 볼 수 없다. `branches`의 `repo`가 그 연결로 볼 수 없는 저장소다 |
+    | 409 | `CONFLICT` | 연결이 `connected`가 아닌데 저장소·브랜치 목록을 요청했다 |
+    | 503 | `UPSTREAM_UNAVAILABLE` | GitHub API가 응답하지 않는다. 502는 쓰지 않는다 |
+servers:
+  - url: https://{host}
+    variables:
+      host:
+        default: example.com
+security:
+  - accessToken: []
+tags:
+  - name: GitHub Connection
+    description: GitHub 앱 설치 연결·저장소·브랜치 목록
+  - name: GitHub Connection Callback
+    description: GitHub 앱 설치 콜백 (인증 없음)
+paths:
+  /api/v2/github/connections:
+    get:
+      tags: [GitHub Connection]
+      operationId: listPersonalGithubConnections
+      summary: 내 GitHub 연결 목록 (8.35)
+      description: |
+        로그인한 사람 개인 소유의 GitHub 연결을 준다. 연결한 순서다.
+
+        권한: 본인
+      parameters:
+        - $ref: './components/common.yaml#/components/parameters/Cursor'
+        - $ref: './components/common.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 내 GitHub 연결 목록
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GithubConnectionPage'
+              example:
+                items:
+                  - id: ghc-4p8w2k9m1xza
+                    github_account: { login: octocat, type: user }
+                    status: connected
+                    connected_by: 홍길동
+                    connected_at: '2026-10-29T09:00:00Z'
+                    updated_at: '2026-10-29T09:00:00Z'
+                next_cursor: null
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+    post:
+      tags: [GitHub Connection]
+      operationId: startPersonalGithubConnection
+      summary: 개인 GitHub 연결 시작
+      description: |
+        연결 자리표시(상태 `connecting`)를 만들고 GitHub 앱 설치 화면으로 보낼 주소를 돌려준다.
+        브라우저가 `authorize_url`로 이동하면 설치가 끝난 뒤 콜백으로 돌아온다.
+
+        권한: 본인
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/StartGithubConnection'
+      responses:
+        '201':
+          $ref: '#/components/responses/GithubConnectionStarted'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+  /api/v2/github/connections/{connection_id}:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    delete:
+      tags: [GitHub Connection]
+      operationId: disconnectPersonalGithubConnection
+      summary: 개인 GitHub 연결 끊기
+      description: |
+        연결을 지운다. 이 연결을 쓰는 서비스는 계속 실행하고 새 배포만 멈춘다.
+
+        권한: 본인
+      responses:
+        '204':
+          description: 끊었다
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+  /api/v2/github/connections/{connection_id}/reconnect:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    post:
+      tags: [GitHub Connection]
+      operationId: reconnectPersonalGithubConnection
+      summary: 개인 GitHub 다시 연결
+      description: |
+        `failed`·`suspended`·`disconnected` 연결을 다시 `connecting`으로 돌리고 GitHub 설치 화면 주소를 다시 준다.
+        같은 연결 id를 그대로 쓴다.
+
+        권한: 본인
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/StartGithubConnection'
+      responses:
+        '200':
+          $ref: '#/components/responses/GithubConnectionStarted'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+  /api/v2/github/connections/{connection_id}/repositories:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      tags: [GitHub Connection]
+      operationId: listPersonalGithubRepositories
+      summary: 개인 연결의 저장소 목록 (8.35)
+      description: |
+        연결로 볼 수 있는 저장소 목록을 GitHub API에서 다시 읽어 준다.
+
+        권한: 본인
+      parameters:
+        - $ref: './components/common.yaml#/components/parameters/Cursor'
+        - $ref: './components/common.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/GithubRepositoryList'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/GithubConnectionNotReady'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+  /api/v2/github/connections/{connection_id}/branches:
+    parameters:
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      tags: [GitHub Connection]
+      operationId: listPersonalGithubBranches
+      summary: 개인 연결의 브랜치 목록 (8.39)
+      description: |
+        연결로 볼 수 있는 저장소 하나의 브랜치 목록을 준다. GitHub 자체 페이지 커서는 내보내지 않고 내부 커서로 감싼다.
+
+        권한: 본인
+      parameters:
+        - $ref: '#/components/parameters/RepoQuery'
+        - $ref: './components/common.yaml#/components/parameters/Cursor'
+        - $ref: './components/common.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/GithubBranchList'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/GithubConnectionNotReady'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+  /api/v2/teams/{team_id}/github/connections:
+    parameters:
+      - $ref: './team.yaml#/components/parameters/TeamId'
+    get:
+      tags: [GitHub Connection]
+      operationId: listTeamGithubConnections
+      summary: 팀 GitHub 연결 목록 (8.35)
+      description: |
+        팀 소유의 GitHub 연결을 준다. 연결한 순서다.
+
+        권한: 팀원 전원
+      parameters:
+        - $ref: './components/common.yaml#/components/parameters/Cursor'
+        - $ref: './components/common.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 팀 GitHub 연결 목록
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GithubConnectionPage'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+    post:
+      tags: [GitHub Connection]
+      operationId: startTeamGithubConnection
+      summary: 팀 GitHub 연결 시작
+      description: |
+        개인 연결 시작과 같은 흐름이다. 팀장·DevOps만 시작할 수 있고, 승인 대기·거절·해체 중인 팀도 시작할 수 있다
+        (자원을 만들지 않고 GitHub 설치 화면으로 보내기만 하므로 `TEAM_NOT_APPROVED`를 적용하지 않는다).
+
+        권한: 팀장·DevOps
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/StartGithubConnection'
+      responses:
+        '201':
+          $ref: '#/components/responses/GithubConnectionStarted'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+  /api/v2/teams/{team_id}/github/connections/{connection_id}:
+    parameters:
+      - $ref: './team.yaml#/components/parameters/TeamId'
+      - $ref: '#/components/parameters/ConnectionId'
+    delete:
+      tags: [GitHub Connection]
+      operationId: disconnectTeamGithubConnection
+      summary: 팀 GitHub 연결 끊기
+      description: |
+        팀장·DevOps, 또는 그 연결을 시작한 사람이 끊을 수 있다. 연결을 시작한 사람이 팀을 나갔거나
+        역할이 바뀌어도 이 조건은 그대로다.
+
+        권한: 팀장·DevOps, 또는 연결을 시작한 사람
+      responses:
+        '204':
+          description: 끊었다
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+  /api/v2/teams/{team_id}/github/connections/{connection_id}/reconnect:
+    parameters:
+      - $ref: './team.yaml#/components/parameters/TeamId'
+      - $ref: '#/components/parameters/ConnectionId'
+    post:
+      tags: [GitHub Connection]
+      operationId: reconnectTeamGithubConnection
+      summary: 팀 GitHub 다시 연결
+      description: |
+        개인 다시 연결과 같은 흐름이다.
+
+        권한: 팀장·DevOps
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/StartGithubConnection'
+      responses:
+        '200':
+          $ref: '#/components/responses/GithubConnectionStarted'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+  /api/v2/teams/{team_id}/github/connections/{connection_id}/repositories:
+    parameters:
+      - $ref: './team.yaml#/components/parameters/TeamId'
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      tags: [GitHub Connection]
+      operationId: listTeamGithubRepositories
+      summary: 팀 연결의 저장소 목록 (8.35)
+      description: |
+        개인 연결의 저장소 목록과 같다.
+
+        권한: 팀장·DevOps
+      parameters:
+        - $ref: './components/common.yaml#/components/parameters/Cursor'
+        - $ref: './components/common.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/GithubRepositoryList'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/GithubConnectionNotReady'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+  /api/v2/teams/{team_id}/github/connections/{connection_id}/branches:
+    parameters:
+      - $ref: './team.yaml#/components/parameters/TeamId'
+      - $ref: '#/components/parameters/ConnectionId'
+    get:
+      tags: [GitHub Connection]
+      operationId: listTeamGithubBranches
+      summary: 팀 연결의 브랜치 목록 (8.39)
+      description: |
+        개인 연결의 브랜치 목록과 같다.
+
+        권한: 팀장·DevOps
+      parameters:
+        - $ref: '#/components/parameters/RepoQuery'
+        - $ref: './components/common.yaml#/components/parameters/Cursor'
+        - $ref: './components/common.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          $ref: '#/components/responses/GithubBranchList'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/GithubConnectionNotReady'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+  /api/v2/github/callback:
+    get:
+      tags: [GitHub Connection Callback]
+      operationId: handleGithubConnectionCallback
+      summary: GitHub 앱 설치 콜백 (8.37)
+      description: |
+        GitHub 앱 설치 화면에서 돌아올 때 호출된다. 인증 없이 부른다. `state`로 어느 연결 시도인지,
+        누가 어느 소유자(개인·팀)로 시작했는지 찾는다. `installation_id`는 믿지 않고 GitHub 사용자 토큰으로
+        "연결할 수 있는 사람" 조건(정보 블록)을 다시 확인한다.
+
+        브라우저 리다이렉트 흐름이라 **실패도 JSON이 아니라 302**로 보낸다.
+
+        - 성공: `Location: {프론트}{redirect}?github=connected&connection_id={ghc-…}`
+        - 실패: `Location: {프론트}{redirect}?github=failed&error={GithubCallbackErrorCode}`
+
+        `{프론트}`는 서버 설정의 프론트 주소이고 `{redirect}`는 연결 시작(8.35) 때 받은 값이다.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          description: GitHub 사용자 인가 코드 (사람 확인용)
+          schema:
+            type: string
+        - name: installation_id
+          in: query
+          required: true
+          description: GitHub 설치 번호. 그대로 믿지 않고 사람 확인 뒤에만 저장한다
+          schema:
+            type: string
+        - name: setup_action
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [install, update, request]
+        - name: state
+          in: query
+          required: true
+          description: 연결 시작(8.35) 때 만든 1회용 값
+          schema:
+            type: string
+      responses:
+        '302':
+          description: 성공·실패 모두 302로 프론트에 보낸다
+          headers:
+            Location:
+              schema:
+                type: string
+              example: https://console.example.com/settings/connections?github=connected&connection_id=ghc-4p8w2k9m1xza
+components:
+  securitySchemes:
+    accessToken:
+      $ref: './components/common.yaml#/components/securitySchemes/accessToken'
+  parameters:
+    ConnectionId:
+      name: connection_id
+      in: path
+      required: true
+      description: GitHub 연결 id. 형식이 틀리면 400 `INVALID_RESOURCE_ID`
+      schema:
+        type: string
+        pattern: '^ghc-[0-9a-hjkmnp-tv-z]{12}$'
+      example: ghc-4p8w2k9m1xza
+    RepoQuery:
+      name: repo
+      in: query
+      required: true
+      description: '`owner/repo` 형식. 연결로 볼 수 없는 저장소면 404'
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
+      example: example-org/welcome
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        같은 요청을 다시 보내도 한 번만 처리하게 하는 값. 보내기를 권장한다 ([웹 API 규칙 5장](../rules/api-rules.md#5-멱등-키-idempotency-key)).
+        같은 키로 다시 보내면 처리하지 않고 처음 2xx 응답을 24시간 동안 그대로 돌려준다.
+        같은 키에 메서드·경로·쿼리·본문이 다르면 422 `IDEMPOTENCY_KEY_REUSED`, 처음 요청이 아직 처리 중이면 409 `CONFLICT`, 형식이 틀리면 400 `INVALID_REQUEST`다
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{1,64}$'
+      example: 7f3c9a2e-1b4d-4c8a-9e21-5d6f0a8b3c47
+  requestBodies:
+    StartGithubConnection:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StartGithubConnectionRequest'
+          example:
+            redirect: /settings/connections
+  responses:
+    GithubConnectionStarted:
+      description: 연결 자리표시를 만들거나 다시 연결을 시작했다
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GithubConnectionStartResponse'
+          example:
+            id: ghc-4p8w2k9m1xza
+            status: connecting
+            authorize_url: https://github.com/apps/gsmsv/installations/new?state=9Qk2x7Lm4PbN
+    GithubRepositoryList:
+      description: 저장소 목록
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GithubRepositoryPage'
+          example:
+            items:
+              - full_name: example-org/welcome
+                private: true
+                default_branch: main
+            next_cursor: null
+    GithubBranchList:
+      description: 브랜치 목록
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GithubBranchPage'
+          example:
+            items:
+              - name: main
+                default: true
+              - name: feature/login
+                default: false
+            next_cursor: null
+    GithubConnectionNotReady:
+      description: 연결이 `connected`가 아니다 (`CONFLICT`)
+      content:
+        application/json:
+          schema:
+            $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+    UpstreamUnavailable:
+      description: GitHub API가 응답하지 않는다 (`UPSTREAM_UNAVAILABLE`)
+      content:
+        application/json:
+          schema:
+            $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+  schemas:
+    GithubConnectionStatus:
+      type: string
+      enum: [connecting, connected, failed, suspended, disconnected]
+      description: |
+        `connecting`·`connected`는 요청으로 들어온다. `failed`(5분 안에 끝나지 않음, 콜백 검증 실패)·
+        `suspended`·`disconnected`(GitHub 웹훅)는 이 명세 범위 밖인 경로로 반영된다
+    GithubAccount:
+      type: object
+      additionalProperties: false
+      required: [login, type]
+      properties:
+        login:
+          type: string
+          description: GitHub 로그인 이름 또는 조직 이름
+        type:
+          type: string
+          enum: [user, organization]
+    GithubConnectionSummary:
+      type: object
+      required: [id, github_account, status, connected_by, connected_at, updated_at]
+      properties:
+        id:
+          type: string
+          pattern: '^ghc-[0-9a-hjkmnp-tv-z]{12}$'
+        github_account:
+          $ref: '#/components/schemas/GithubAccount'
+        status:
+          $ref: '#/components/schemas/GithubConnectionStatus'
+        connected_by:
+          type: string
+          description: 연결을 시작한 사람의 이름
+        connected_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+          description: 상태가 바뀐 시각
+    GithubConnectionPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GithubConnectionSummary'
+        next_cursor:
+          type: [string, 'null']
+    StartGithubConnectionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        redirect:
+          type: string
+          description: |
+            연결이 끝난 뒤 돌아갈 프론트 경로. `/`로 시작하고 `//`·`/\`로 시작하지 않는 상대 경로만 받는다
+            ([auth.yaml 1.1](./auth.yaml)과 같은 규칙). 규칙에 맞지 않거나 없으면 `/`로 본다
+          example: /settings/connections
+    GithubConnectionStartResponse:
+      type: object
+      required: [id, status, authorize_url]
+      properties:
+        id:
+          type: string
+          pattern: '^ghc-[0-9a-hjkmnp-tv-z]{12}$'
+        status:
+          type: string
+          enum: [connecting]
+        authorize_url:
+          type: string
+          description: 브라우저를 보낼 GitHub 앱 설치 화면 주소
+    GithubRepository:
+      type: object
+      required: [full_name, private, default_branch]
+      properties:
+        full_name:
+          type: string
+          pattern: '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$'
+        private:
+          type: boolean
+        default_branch:
+          type: string
+    GithubRepositoryPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GithubRepository'
+        next_cursor:
+          type: [string, 'null']
+    GithubBranch:
+      type: object
+      required: [name, default]
+      properties:
+        name:
+          type: string
+        default:
+          type: boolean
+    GithubBranchPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GithubBranch'
+        next_cursor:
+          type: [string, 'null']
+    GithubCallbackErrorCode:
+      type: string
+      description: 콜백 실패 때 `?error=` 뒤에 붙는 값
+      enum:
+        - OAUTH_STATE_INVALID
+        - OAUTH_EXCHANGE_FAILED
+        - GITHUB_ACCOUNT_MISMATCH
+        - ACCESS_DENIED
+        - UPSTREAM_UNAVAILABLE
+      x-enum-descriptions:
+        OAUTH_STATE_INVALID: state가 없거나 5분이 지났다. 연결을 다시 시작한다
+        OAUTH_EXCHANGE_FAILED: GitHub 사용자 토큰 교환에 실패했다
+        GITHUB_ACCOUNT_MISMATCH: 설치된 계정이 확인된 사람과 맞지 않는다(개인 계정 설치의 다른 계정, 조직 관리자가 아님)
+        ACCESS_DENIED: 팀 연결인데 팀장·DevOps가 아니다
+        UPSTREAM_UNAVAILABLE: GitHub API가 응답하지 않는다
