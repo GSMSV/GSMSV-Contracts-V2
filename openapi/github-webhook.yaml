@@ -40,6 +40,11 @@ paths:
         `ignored`로 기록한다.
         push payload의 `repository.full_name`이 앱 서비스에 저장된 `repo`와 정확히 같지 않으면
         배포 판단 없이 `ignored`로 기록한다. 대소문자 변환이나 별칭 비교는 하지 않는다.
+        같은 저장소가 여러 앱 서비스에 연결되어 있으면 일치하는 앱 자원 전체를 판단한다. 결과는
+        하나로 합쳐 `approval_required` 또는 `TeamNotApproved`가 하나라도 있으면
+        `linked_actor` / `approval_required`를 우선하고, 그렇지 않으면 허용 결과가 하나라도 있을 때
+        `linked_actor` / `deploy_allowed`로 기록한다. 모든 대상이 기존 권한 규칙에서 접근 불가
+        (`NotFound`)일 때만 `linked_actor` / `no_deploy`다. 대상 순서로 결과를 고르지 않는다.
         현재 앱 서비스 모델에는 branch와 GitHub installation id가 저장되지 않으므로 branch 필터나
         installation 권한 검증은 하지 않는다. `installation.id`는 push payload 형식 검증에만 쓰며,
         실제 배포 실행 전에는 저장소 소유자와 연결을 다시 확인해야 한다. 태그 push와 branch 삭제는
@@ -242,7 +247,7 @@ components:
               type: string
               const: no_deploy
     GitHubWebhookLinkedActorResult:
-      description: 연결된 actor의 권한 판단. 앱 접근 거부는 승인 요청 없이 no_deploy로 기록한다
+      description: 연결된 actor의 권한 판단. 일치 앱 전체를 판단해 approval_required를 우선하고, 모든 대상이 NotFound일 때만 no_deploy로 기록한다. 앱 접근 거부는 승인 요청이나 소유자 알림을 만들지 않는다
       allOf:
         - $ref: '#/components/schemas/GitHubWebhookResultBase'
         - type: object
