@@ -1084,7 +1084,7 @@ components:
         - `deleting`: 삭제 중
         - `failed`: 만들기 실패. 삭제만 할 수 있다
 
-        만료·정지 상태 이름은 자원 수명 공통 처리와 함께 다시 볼 수 있다
+        만료 정지·삭제 시각과 대상 상태는 [기능별 정책](../policies/feature-policies.md) 8번 "자원 수명 공통 처리"를 따른다
     VmPowerState:
       type: string
       enum: [running, stopped, unknown]

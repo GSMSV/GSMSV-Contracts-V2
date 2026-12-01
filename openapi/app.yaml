@@ -384,7 +384,7 @@ components:
           $ref: '#/components/schemas/Owner'
         status:
           type: string
-          description: 앱 수명 상태. 삭제 작업 중에는 deleting이며 나머지 값은 후속 계약에서 확정한다
+          description: 앱 수명 상태. 삭제 작업 중에는 deleting, 만료로 정지되면 suspended([기능별 정책](../policies/feature-policies.md) 8번)이며 나머지 값은 후속 계약에서 확정한다
         created_by:
           type: string
           description: 만든 사람의 표시 이름
