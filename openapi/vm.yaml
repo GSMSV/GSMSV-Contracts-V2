@@ -3,12 +3,28 @@ info:
   title: GSMSV v2 VM API
   version: 0.1.0
   description: |
-    VM(Instance) API. 지금은 고를 수 있는 운영체제 목록(4.1), 개인·팀 VM 생성(4.3·4.4), VM 목록·상세(4.5·4.6), VM 사용량 그래프(4.8)가 있다. VM 전원·삭제 등은 다음 PR에서 이 파일에 더한다.
+    VM(Instance) API. 지금은 고를 수 있는 운영체제 목록(4.1), 개인·팀 VM 생성(4.3·4.4), VM 목록·상세(4.5·4.6), VM 사용량 그래프(4.8), VM 이름·사용 목적 수정(4.9), 전원 제어(4.10), 사용 기간 연장(4.11), 사양 변경(4.12), 삭제(4.13)가 있다. 스냅샷은 다음 PR에서 이 파일에 더한다.
 
-    - 규칙의 원본은 [22번 권한 판단](../rules/authorization.md), [23번 자원 이름 규칙](../rules/resource-naming.md), [27번 사용량 할당량 5장](../policies/quota.md), [31번 인스턴스 이미지 종류 늘리기](../policies/feature-policies.md)다
+    - 규칙의 원본은 [22번 권한 판단](../rules/authorization.md), [23번 자원 이름 규칙](../rules/resource-naming.md), [27번 사용량 할당량 5장](../policies/quota.md), [기능 정책 8·10·11·31번](../policies/feature-policies.md)이다
     - JSON 칸 이름은 snake_case, enum 값은 소문자다
-    - 오류 본문은 공통 형식 `{ code, message, request_id, details? }`다
+    - 오류 본문은 공통 형식 `{ code, message, request_id, details? }`다. 아래에 적지 않은 공통 오류(400·401·404)도 모든 API에 해당한다
     - `permissions` 키는 지금 서버의 동작 이름 소문자(`delete`, `power`, `port_forward` 등)를 쓴다 ([API 규칙 3장](../rules/api-rules.md))
+
+    VM API가 쓰는 오류 `code` (생성의 422는 `VmCreateUnprocessable`에 있다)
+
+    | 상태 | code | 뜻 |
+    |---|---|---|
+    | 400 | `CONFIRMATION_MISMATCH` | 확인용 이름이 VM 이름과 다르다 |
+    | 403 | `ACCESS_DENIED` | 볼 수는 있지만 그 동작 권한이 없다 (일반 팀원의 전원 제어·삭제 등) |
+    | 403 | `TEAM_NOT_APPROVED` | 승인 대기·거절된 팀은 VM을 만들 수 없다 |
+    | 409 | `VM_NOT_READY` | 만드는 중이거나 만들기에 실패한 VM이다. 전원 제어·사양 변경을 할 수 없다 |
+    | 409 | `VM_EXPIRED` | 만료로 정지된(`suspended`) VM이다. 켜기·재시작을 할 수 없다. 연장하면 풀린다 |
+    | 409 | `VM_INITIALIZING` | 첫 부팅의 초기 설정(cloud-init)이 끝나지 않았다. 끄기·재시작을 할 수 없다 |
+    | 409 | `OPERATION_IN_PROGRESS` | 그 VM에 끝나지 않은 전원·사양 변경·삭제 작업이 있다. 작업이 끝난 뒤 다시 보낸다 |
+    | 409 | `EXTENSION_NOT_YET_AVAILABLE` | 아직 연장할 수 있는 시기가 아니다 (만료 7일 전부터) |
+    | 409 | `CONFLICT` | 지금 상태에서는 할 수 없거나(삭제 중인 VM의 수정·연장 등), 같은 VM이 동시에 바뀌었다. 다시 조회한 뒤 시도한다 |
+    | 422 | `DISK_SHRINK_NOT_ALLOWED` | SSD를 줄이려 했다. SSD는 늘리기만 된다 |
+    | 429 | `RATE_LIMITED` | 요청 제한을 넘었다 (전원 제어 분당 10회, 생성·삭제 분당 5회) |
 servers:
   - url: https://{host}
     variables:
@@ -20,7 +36,7 @@ tags:
   - name: VM Image
     description: VM을 만들 때 고를 수 있는 운영체제
   - name: VM
-    description: VM 생성·조회와 사용량
+    description: VM 생성·조회·수정·전원·연장·사양 변경·삭제와 사용량
 paths:
   /api/v2/vms:
     post:
@@ -254,6 +270,273 @@ paths:
           $ref: './components/common.yaml#/components/responses/Unauthenticated'
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
+    patch:
+      tags: [VM]
+      operationId: updateVm
+      summary: VM 이름·사용 목적 수정 (4.9)
+      description: |
+        보낸 칸만 바꾼다. 둘 다 없으면 400 `VALIDATION_FAILED`, 그 밖의 칸은 400 `UNKNOWN_FIELD`다.
+        가상화 서버를 부르지 않고 바로 끝난다. VM id·GRN과 가상화 서버 쪽 이름(VM id로 정한다, 내부 API 13.1)은 그대로다.
+
+        - 삭제 중인 VM이거나 같은 VM이 동시에 바뀌었으면 409 `CONFLICT`다
+        - 사용 목적은 사양·운영체제와 같은 VM 설정값이라 팀 VM은 팀장·DevOps만 고친다 ([기능 정책 6번](../policies/feature-policies.md))
+
+        권한: 개인 VM은 본인, 팀 VM은 팀장·DevOps, 관리자 (동작 `update`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateVmRequest'
+            example:
+              name: 결제 서비스 서버
+      responses:
+        '200':
+          description: 바꿨다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateVmResponse'
+              example:
+                grn: 'grn:team-4p8w2k9m1xza:vm-k3m9x2p7q4ta'
+                name: 결제 서비스 서버
+                purpose: 주문 API 운영
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          description: 삭제 중인 VM이거나 같은 VM이 동시에 바뀌었다 (`CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+    delete:
+      tags: [VM]
+      operationId: deleteVm
+      summary: VM 삭제 (4.13)
+      description: |
+        VM을 지운다. 파괴적 동작이라 `X-Confirm-Name`이 VM의 지금 이름과 정확히 같아야 한다 ([기능 정책 10번](../policies/feature-policies.md)).
+        항상 `202`로 답하고 `resource.status`는 `deleting`이다. 진행은 operation(`vm.delete`)으로 본다.
+
+        - 검사 순서: 권한(404·403) → 확인 헤더(400) → 상태(409). 확인 헤더는 권한을 통과한 뒤에 본다. 볼 수 없는 VM의 이름을 맞혀 볼 수 없게 하려는 것이다
+        - 지울 수 있는 상태는 `active`·`suspended`·`failed`다. 만드는 중이면 409 `VM_NOT_READY`다
+        - 그 VM에 끝나지 않은 전원·사양 변경·삭제 작업이 있으면 409 `OPERATION_IN_PROGRESS`다
+        - 지난 삭제 작업이 실패해 `deleting`에 남은 VM은 다시 보내면 삭제를 다시 시도한다
+        - 작업 순서: 켜져 있으면 강제로 끈다 → 포트포워딩 규칙·HTTPS 라우트를 모두 회수한다 → 가상화 서버에서 VM과 초기 설정 파일을 지운다 → `deleted`로 남긴다. 행은 지우지 않는다
+        - 회수가 하나라도 실패하면 작업을 `failed`로 끝내고 VM은 `deleting`에 남는다. 회수하지 못한 규칙을 남긴 채 성공으로 끝내지 않는다
+        - `deleting` VM은 한도에 센다. 삭제가 끝나 `deleted`가 되면 한도에서 빠지고, 목록·상세에서 보이지 않는다(404). 그 VM의 operation은 보관 기간 동안 볼 수 있다 ([operation API](./operation.yaml))
+        - 끝나면 알린다. 팀 VM은 팀원 전원, 개인 VM은 소유자다
+        - 사용자마다 분당 5회(서버 설정)를 넘으면 429 `RATE_LIMITED`다
+
+        권한: 개인 VM은 본인, 팀 VM은 팀장·DevOps, 관리자 (동작 `delete`)
+      parameters:
+        - $ref: '#/components/parameters/ConfirmName'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: 요청을 받았고 지우는 중이다. operation `type`은 `vm.delete`다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VmOperationAcceptedResponse'
+              example:
+                operation: { id: op-3n5q7w9z1k2m, type: vm.delete, status: queued, stage: queued }
+                resource: { grn: 'grn:team-4p8w2k9m1xza:vm-k3m9x2p7q4ta', status: deleting }
+        '400':
+          description: 요청 형식 오류이거나, 확인 헤더가 없거나(`VALIDATION_FAILED`) VM 이름과 다르다(`CONFIRMATION_MISMATCH`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          description: 만드는 중인 VM이다(`VM_NOT_READY`). 또는 끝나지 않은 작업이 있다(`OPERATION_IN_PROGRESS`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v2/vms/{vm_grn}/power:
+    parameters:
+      - $ref: './network.yaml#/components/parameters/VmGrn'
+    post:
+      tags: [VM]
+      operationId: powerVm
+      summary: VM 전원 제어 (4.10)
+      description: |
+        VM을 켜거나 끄거나 다시 시작한다. 항상 `202`로 답하고, 실제 전환은 operation(`vm.power`)이 한다.
+
+        | `action` | 뜻 |
+        |---|---|
+        | `start` | 켠다 |
+        | `stop` | 강제로 끈다 (전원 버튼을 길게 누른 것과 같다) |
+        | `shutdown` | 운영체제에 종료를 요청한다 |
+        | `reboot` | 운영체제에 재시작을 요청한다 |
+
+        - 검사 순서: 상태 → 끝나지 않은 작업 → 만료 → 초기 설정
+          - 만드는 중·만들기 실패면 409 `VM_NOT_READY`, 삭제 중이면 409 `CONFLICT`다
+          - 그 VM에 끝나지 않은 전원·사양 변경·삭제 작업이 있으면 409 `OPERATION_IN_PROGRESS`다
+          - `start`·`reboot`는 만료로 정지된(`suspended`) VM에서 409 `VM_EXPIRED`다. 연장하면 다시 켤 수 있다
+          - `stop`·`shutdown`·`reboot`는 초기 설정이 끝나지 않은(`initialized: false`) VM에서 409 `VM_INITIALIZING`이다. 초기 설정 중에 끄면 VM이 망가질 수 있다
+        - Server는 지금 전원 상태를 묻지 않는다. 이미 켜진 VM에 `start`를 보내도 작업은 성공으로 끝난다
+        - 관리자의 개인 VM도 만료 검사를 면제하지 않는다
+        - 사용자마다 분당 10회(서버 설정)를 넘으면 429 `RATE_LIMITED`다
+
+        권한: 개인 VM은 본인, 팀 VM은 팀장·DevOps, 관리자 (동작 `power`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PowerVmRequest'
+            example:
+              action: reboot
+      responses:
+        '202':
+          description: 요청을 받았다. operation `type`은 `vm.power`다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VmOperationAcceptedResponse'
+              example:
+                operation: { id: op-5k7m9q1w3z4n, type: vm.power, status: queued, stage: queued }
+                resource: { grn: 'grn:team-4p8w2k9m1xza:vm-k3m9x2p7q4ta', status: active }
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          description: 지금 상태에서는 그 전원 동작을 할 수 없다 (`VM_NOT_READY`, `VM_EXPIRED`, `VM_INITIALIZING`, `OPERATION_IN_PROGRESS`, `CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v2/vms/{vm_grn}/extend:
+    parameters:
+      - $ref: './network.yaml#/components/parameters/VmGrn'
+    post:
+      tags: [VM]
+      operationId: extendVm
+      summary: VM 사용 기간 연장 (4.11)
+      description: |
+        사용 기간을 14일 늘린다. 본문은 없다. 가상화 서버를 부르지 않고 바로 끝난다 ([기능 정책 8번](../policies/feature-policies.md)).
+
+        - 새 만료일 = `max(지금, 지금 만료일) + 14일`
+        - 만료 7일 전부터 연장할 수 있다. 그 전이면 409 `EXTENSION_NOT_YET_AVAILABLE`이고 `details.available_from`에 연장할 수 있는 시각을 준다.
+          팀 VM과 관리자 개인 VM은 처음 만료일이 만든 뒤 31일이므로, 첫 24일 동안은 이 오류다
+        - 만료로 정지된(`suspended`) 유예 기간에도 연장할 수 있다. 연장하면 `active`로 돌아온다. 전원은 자동으로 켜지지 않는다
+        - `active`·`suspended`가 아니면(만드는 중·삭제 중·실패) 409 `CONFLICT`다. 같은 VM이 동시에 바뀌었을 때도 같다
+        - 연장 횟수에는 제한이 없다
+
+        권한: 개인 VM은 본인, 팀 VM은 팀원 전원, 관리자 (동작 `extend`)
+      responses:
+        '200':
+          description: 연장했다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExtendVmResponse'
+              example:
+                expires_at: '2026-12-16T09:00:00Z'
+                previous_expires_at: '2026-12-02T09:00:00Z'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          description: 연장할 수 없다 (`EXTENSION_NOT_YET_AVAILABLE`, `CONFLICT`)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+                  - type: object
+                    properties:
+                      details:
+                        $ref: '#/components/schemas/ExtensionNotYetAvailableDetails'
+              example:
+                code: EXTENSION_NOT_YET_AVAILABLE
+                message: 아직 연장할 수 있는 시기가 아닙니다.
+                request_id: req-8f2k4p
+                details:
+                  available_from: '2026-11-25T09:00:00Z'
+  /api/v2/vms/{vm_grn}/spec:
+    parameters:
+      - $ref: './network.yaml#/components/parameters/VmGrn'
+    patch:
+      tags: [VM]
+      operationId: resizeVm
+      summary: VM 사양 변경 (4.12)
+      description: |
+        보낸 사양만 바꾼다. 항상 `202`로 답하고, 실제 적용은 operation(`vm.resize`)이 한다 ([기능 정책 11번](../policies/feature-policies.md)).
+
+        - 검사 순서: 본문 형식(400) → 상태(409) → SSD 줄이기(422 `DISK_SHRINK_NOT_ALLOWED`) → 운영체제 최소 사양(422 `BELOW_MIN_SPEC`) → 한도(422 `OVER_QUOTA_LEGACY`, `QUOTA_EXCEEDED`) → 일반 몫·팀 몫(422 `POOL_EXHAUSTED`) → 그 VM이 있는 노드의 자리(422 `NO_NODE_CAPACITY`)
+        - 아무 값도 없거나 보낸 값이 모두 지금 사양과 같으면 400 `VALIDATION_FAILED`다
+        - 상태: `active`만 바꿀 수 있다. 만드는 중·실패면 409 `VM_NOT_READY`, 정지 중이면 409 `VM_EXPIRED`, 삭제 중이면 409 `CONFLICT`, 끝나지 않은 작업이 있으면 409 `OPERATION_IN_PROGRESS`다
+        - SSD는 늘리기만 된다. 늘린 뒤 재부팅하면 cloud-init이 루트 파티션과 파일시스템을 넓힌다. vCPU·RAM은 줄일 수 있다 (운영체제 최소 사양 아래로는 안 된다)
+        - 한도는 늘어나는 양만 센다 ([27번 3장](../policies/quota.md)). 줄이는 값은 한도 검사를 거치지 않는다. 이미 한도를 넘은 자원을 더 늘리면 `OVER_QUOTA_LEGACY`다
+        - 관리자의 개인 VM에는 1인 한도와 일반 몫을 적용하지 않는다. 팀 VM은 관리자가 바꿔도 팀 할당량을 적용한다
+        - 노드를 옮기지 않는다. 그 VM이 있는 노드에 늘어나는 양이 들어가지 않으면 `NO_NODE_CAPACITY`다
+        - 응답·상세의 `spec`은 작업이 성공한 뒤에 바뀐다. 실패하면 사양은 그대로이고 operation `error`에 이유가 들어간다
+        - **(미정)** vCPU·RAM을 켜진 채로 바꿀 수 있는지(핫플러그)와 재부팅이 필요하다는 안내. 내부 API 사양 변경(13.4)을 명세할 때 정한다
+
+        권한: 개인 VM은 본인, 팀 VM은 팀장·DevOps, 관리자 (동작 `resize`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResizeVmRequest'
+            example:
+              ram_gb: 8
+              ssd_gb: 40
+      responses:
+        '202':
+          description: 요청을 받았다. operation `type`은 `vm.resize`다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VmOperationAcceptedResponse'
+              example:
+                operation: { id: op-9q1w3z5k7m8n, type: vm.resize, status: queued, stage: queued }
+                resource: { grn: 'grn:team-4p8w2k9m1xza:vm-k3m9x2p7q4ta', status: active }
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          description: 지금 상태에서는 사양을 바꿀 수 없다 (`VM_NOT_READY`, `VM_EXPIRED`, `OPERATION_IN_PROGRESS`, `CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '422':
+          $ref: '#/components/responses/VmResizeUnprocessable'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
   /api/v2/vms/{vm_grn}/credentials:
     parameters:
       - $ref: './network.yaml#/components/parameters/VmGrn'
@@ -422,6 +705,14 @@ components:
         type: string
         pattern: '^[A-Za-z0-9_-]{1,64}$'
       example: 7f3c9a2e-1b4d-4c8a-9e21-5d6f0a8b3c47
+    ConfirmName:
+      name: X-Confirm-Name
+      in: header
+      required: true
+      description: VM의 지금 표시 이름을 퍼센트 인코딩한 값. 디코딩 뒤 정확히 비교한다(공백 제거·대소문자 무시 없음). 없으면 400 `VALIDATION_FAILED`, 다르면 400 `CONFIRMATION_MISMATCH`
+      schema:
+        type: string
+      example: '%EC%A3%BC%EB%AC%B8%20%EC%84%9C%EB%B9%84%EC%8A%A4%20%EC%84%9C%EB%B2%84'
   requestBodies:
     CreateVm:
       required: true
@@ -442,7 +733,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/VmCreateAcceptedResponse'
+            $ref: '#/components/schemas/VmOperationAcceptedResponse'
           example:
             operation: { id: op-7w8k9q0p1a2s, type: vm.create, status: queued, stage: queued }
             resource: { grn: 'grn:team-4p8w2k9m1xza:vm-k3m9x2p7q4ta', status: creating }
@@ -491,14 +782,59 @@ components:
                   used: { vcpu: 2, ram_gb: 6, ssd_gb: 20 }
                   requested: { vcpu: 2, ram_gb: 4, ssd_gb: 10 }
                   exceeded: [ram_gb]
+    VmResizeUnprocessable:
+      description: |
+        형식은 맞지만 그 사양으로 바꿀 수 없다. 사양은 그대로다. `details`는 생성(`VmCreateUnprocessable`)과 같은 모양이고, `requested`는 **늘어나는 양**이다 (줄이는 자원은 0).
+
+        | `code` | 언제 | `details` |
+        |---|---|---|
+        | `DISK_SHRINK_NOT_ALLOWED` | `ssd_gb`가 지금 SSD보다 작다 | `DiskShrinkDetails` |
+        | `BELOW_MIN_SPEC` | 바꾼 사양이 그 VM 운영체제의 최소 사양보다 작다 | `BelowMinSpecDetails` |
+        | `OVER_QUOTA_LEGACY` | 늘리려는 자원을 이미 한도보다 많이 쓰고 있다 | `QuotaExceededDetails` |
+        | `QUOTA_EXCEEDED` | 지금 쓰는 양 + 늘어나는 양이 1인 한도(개인) 또는 팀 할당량(팀)을 넘는다 | `QuotaExceededDetails` |
+        | `POOL_EXHAUSTED` | 일반 몫(개인) 또는 팀 몫(팀)에 늘어나는 양이 남아 있지 않다 | `PoolExhaustedDetails` |
+        | `NO_NODE_CAPACITY` | 그 VM이 있는 노드에 늘어나는 양이 들어가지 않는다 | 없음. 노드 정보는 주지 않는다 |
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+              - type: object
+                properties:
+                  details:
+                    anyOf:
+                      - $ref: '#/components/schemas/DiskShrinkDetails'
+                      - $ref: '#/components/schemas/BelowMinSpecDetails'
+                      - $ref: '#/components/schemas/QuotaExceededDetails'
+                      - $ref: '#/components/schemas/PoolExhaustedDetails'
+          examples:
+            diskShrink:
+              value:
+                code: DISK_SHRINK_NOT_ALLOWED
+                message: SSD는 줄일 수 없습니다.
+                request_id: req-8f2k4q
+                details:
+                  current_ssd_gb: 40
+                  requested_ssd_gb: 20
+            quotaExceeded:
+              value:
+                code: QUOTA_EXCEEDED
+                message: VM 자원 한도를 초과했습니다.
+                request_id: req-8f2k4r
+                details:
+                  scope: team
+                  limit: { vcpu: 16, ram_gb: 32, ssd_gb: 300 }
+                  used: { vcpu: 12, ram_gb: 28, ssd_gb: 200 }
+                  requested: { vcpu: 0, ram_gb: 8, ssd_gb: 0 }
+                  exceeded: [ram_gb]
     RateLimited:
-      description: 사용자마다 분당 5회(서버 설정)를 넘었다 (`RATE_LIMITED`). C10에서 붙인다
+      description: 사용자마다 정한 횟수(서버 설정)를 넘었다 (`RATE_LIMITED`). 횟수는 각 엔드포인트 설명에 있다. C10에서 붙인다
       content:
         application/json:
           schema:
             $ref: './components/common.yaml#/components/schemas/ErrorResponse'
     UpstreamUnavailable:
-      description: Infra에서 노드 현황을 받지 못했다 (`UPSTREAM_UNAVAILABLE`). VM은 만들어지지 않는다
+      description: Infra에서 노드 현황을 받지 못했다 (`UPSTREAM_UNAVAILABLE`). VM은 만들어지거나 바뀌지 않는다
       content:
         application/json:
           schema:
@@ -532,10 +868,90 @@ components:
           minimum: 1
           description: SSD (GiB). 1 단위
         purpose:
+          $ref: '#/components/schemas/VmPurpose'
+    UpdateVmRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: 이름·사용 목적 수정 본문. 보낸 칸만 바꾼다. 아무 칸도 없으면 400 `VALIDATION_FAILED`, 모르는 칸은 400 `UNKNOWN_FIELD`다
+      properties:
+        name:
+          $ref: '#/components/schemas/VmName'
+        purpose:
+          $ref: '#/components/schemas/VmPurpose'
+    UpdateVmResponse:
+      type: object
+      required: [grn, name, purpose]
+      properties:
+        grn:
           type: string
-          minLength: 1
-          maxLength: 100
-          description: 사용 목적. 앞뒤 공백을 뺀 길이가 1~100자여야 한다. 상세의 `purpose`로 보인다
+          pattern: '^grn:(user|team)-[0-9a-hjkmnp-tv-z]{12}:vm-[0-9a-hjkmnp-tv-z]{12}$'
+        name: { type: string }
+        purpose:
+          type: [string, 'null']
+          description: v1에서 옮겨 온 VM은 사용 목적이 없을 수 있다
+    PowerVmRequest:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [start, stop, shutdown, reboot]
+          description: '`start` 켜기, `stop` 강제 끄기, `shutdown` 운영체제 종료, `reboot` 운영체제 재시작'
+    ExtendVmResponse:
+      type: object
+      required: [expires_at, previous_expires_at]
+      properties:
+        expires_at:
+          type: string
+          format: date-time
+          description: 새 만료 시각
+        previous_expires_at:
+          type: string
+          format: date-time
+          description: 연장하기 전 만료 시각
+    ExtensionNotYetAvailableDetails:
+      type: object
+      description: '`EXTENSION_NOT_YET_AVAILABLE`의 `details`'
+      required: [available_from]
+      properties:
+        available_from:
+          type: string
+          format: date-time
+          description: 연장할 수 있게 되는 시각 (지금 만료 시각 - 7일)
+    ResizeVmRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: |
+        사양 변경 본문. 보낸 값만 바꾼다. 값은 바꾼 뒤의 전체 사양이다(늘릴 양이 아니다).
+        사양 칸 이름은 `_gb`지만 값은 GiB다 ([27번 5장](../policies/quota.md))
+      properties:
+        vcpu:
+          type: integer
+          minimum: 1
+          description: vCPU 개수. 1 단위
+        ram_gb:
+          type: integer
+          minimum: 1
+          description: RAM (GiB). 1 단위
+        ssd_gb:
+          type: integer
+          minimum: 1
+          description: SSD (GiB). 1 단위. 지금보다 작으면 422 `DISK_SHRINK_NOT_ALLOWED`
+    DiskShrinkDetails:
+      type: object
+      description: '`DISK_SHRINK_NOT_ALLOWED`의 `details`'
+      required: [current_ssd_gb, requested_ssd_gb]
+      properties:
+        current_ssd_gb: { type: integer, minimum: 1 }
+        requested_ssd_gb: { type: integer, minimum: 1 }
+    VmPurpose:
+      type: string
+      minLength: 1
+      maxLength: 100
+      description: 사용 목적. 앞뒤 공백을 뺀 길이가 1~100자여야 한다. 뺀 값으로 저장한다. 상세의 `purpose`로 보인다
     VmName:
       type: string
       minLength: 1
@@ -578,7 +994,9 @@ components:
         limit: { $ref: '#/components/schemas/VmSpec' }
         used:
           $ref: '#/components/schemas/VmQuotaAmount'
-        requested: { $ref: '#/components/schemas/VmSpec' }
+        requested:
+          $ref: '#/components/schemas/VmQuotaAmount'
+          description: 생성은 요청 사양, 사양 변경은 늘어나는 양(줄이는 자원은 0)
         exceeded:
           type: array
           minItems: 1
@@ -588,13 +1006,13 @@ components:
             enum: [vcpu, ram_gb, ssd_gb]
     VmQuotaAmount:
       type: object
-      description: 지금 쓰는 할당량 합계. VM이 없으면 0이라 `VmSpec`과 달리 0을 받는다
+      description: 할당량 양. VM이 없거나 늘리지 않는 자원이면 0이라 `VmSpec`과 달리 0을 받는다
       required: [vcpu, ram_gb, ssd_gb]
       properties:
         vcpu: { type: integer, minimum: 0 }
         ram_gb: { type: integer, minimum: 0 }
         ssd_gb: { type: integer, minimum: 0 }
-    VmCreateAcceptedResponse:
+    VmOperationAcceptedResponse:
       type: object
       required: [operation, resource]
       properties:
@@ -606,7 +1024,7 @@ components:
           properties:
             grn:
               type: string
-              description: 만든 VM의 GRN. 상세·operation 조회에 쓴다
+              description: 대상 VM의 GRN. 상세·operation 조회에 쓴다
             status:
               $ref: '#/components/schemas/VmStatus'
     VmImage:
