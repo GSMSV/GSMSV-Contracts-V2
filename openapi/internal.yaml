@@ -6,7 +6,7 @@ info:
     API 서버(Kotlin, GSMSV-Server-V2)가 실행 엔진(Go, GSMSV-Infra-V2)을 부르는 내부 API다. 브라우저는 이 API에 닿지 않는다.
 
     - 공통 규약의 원본은 [내부 API 공통 규약](../rules/internal-api-rules.md)이다. 이 파일과 규약이 다르면 규약이 맞다
-    - 이 파일에는 공통 부품(헤더·오류·작업)과 헬스 체크, 작업 조회, VM 만들기·지우기·실제 상태(13.1·13.2), 노드 조회(13.8, 11.15용), 네트워크 맞추기(13.6·13.7)만 있다. 다른 엔드포인트는 Go 구현 전에 기능마다 PR로 더한다 (계약 먼저)
+    - 이 파일에는 공통 부품(헤더·오류·작업)과 헬스 체크, 작업 조회, VM 만들기·지우기·실제 상태·전원·사양(13.1~13.4), 노드 조회(13.8, 11.15용), 네트워크 맞추기(13.6·13.7)만 있다. 다른 엔드포인트는 Go 구현 전에 기능마다 PR로 더한다 (계약 먼저)
     - 서비스 사이 인증은 모든 요청에 걸린다. 방식과 자격증명은 이 저장소에 쓰지 않는다 ([Kotlin·Go 경계](../policies/kotlin-go-boundary.md) 6.5). 인증에 실패하면 401 `UNAUTHENTICATED`다
     - HTTP/1.1 + JSON이다. JSON 칸 이름은 snake_case, enum 값은 소문자다. 오류 `code`만 대문자다
     - 받는 쪽은 모르는 칸을 무시한다. 선택 칸은 `null`과 칸이 없는 것을 같은 뜻으로 받는다
@@ -24,7 +24,7 @@ tags:
   - name: Job
     description: 오래 걸리는 작업의 상태 조회와 취소
   - name: Vm
-    description: VM 만들기·지우기와 실제 상태 조회
+    description: VM 만들기·지우기·실제 상태 조회·전원·사양 바꾸기
   - name: Node
     description: 노드의 총량·실사용량·클론 대기 줄과 노드에 실제로 있는 VM 조회
   - name: Network
@@ -257,6 +257,7 @@ paths:
                 ssd_gb: 20
                 lock: null
                 provisioned: true
+                restart_required: false
                 observed_at: '2026-11-14T09:00:05Z'
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -275,8 +276,9 @@ paths:
       operationId: deleteVm
       summary: VM 지우기 (13.2)
       description: |
-        VM을 지운다. 켜져 있으면 끄고, VM과 그 디스크·스냅샷·cloud-init 데이터를 지운다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 삭제는 뒤에서 한다. 단계는 `queued` → `running`이다.
+        VM을 지운다. 켜져 있으면 강제로 끄고(13.3 `stop`과 같다), VM과 그 디스크·스냅샷·cloud-init 데이터를 지운다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 삭제는 뒤에서 한다. 단계는 `queued` → `running`이다.
 
+        - 끄기는 정해진 시간만큼 기다리는 방식이 아니다. Proxmox는 켜진 VM을 지우지 않으므로, Proxmox가 `stopped`를 보고한 뒤에 지운다
         - 포트 규칙·HTTPS 라우트는 이 작업에 들어가지 않는다. Server가 선언형 맞추기로 이 VM을 뺀 목록을 보내 회수한다 (규약 4.1)
         - 이 VM을 대상으로 끝나지 않은 작업이 있으면 409 `INVALID_STATE`다. 만들기가 진행 중이라 Proxmox에 VM이 아직 없어도 같다. 만드는 중인 VM을 지우려면 Server가 먼저 그 작업을 취소한다 (`POST /jobs/{job_id}/cancel`)
         - 이 이름의 VM이 없으면 404 `RESOURCE_NOT_FOUND`다. 맡은 노드가 모두 답했을 때만 404이고, 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`이다 (규약 2.1). Server는 지우기 요청의 404를 이미 지워진 것으로 보고 operation을 성공으로 끝낸다. Infra가 다시 떠서 멱등 키 기억을 잃은 뒤 같은 요청을 다시 받은 경우도 이렇게 끝난다
@@ -427,6 +429,133 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /vms/{vm_id}/power:
+    parameters:
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Vm]
+      operationId: powerVm
+      summary: VM 전원 (13.3)
+      description: |
+        VM을 켜거나 끄거나 다시 시작한다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 전환은 뒤에서 한다. 단계는 `queued` → `running`이다.
+
+        | `action` | Infra가 하는 일 | 이미 그 상태일 때 |
+        |---|---|---|
+        | `start` | 켠다 | 켜져 있으면 바로 성공 |
+        | `stop` | 바로 끈다 (전원 플러그를 뽑는 것과 같다) | 꺼져 있으면 바로 성공 |
+        | `shutdown` | 운영체제에 종료를 요청하고 꺼질 때까지 기다린다. Proxmox가 게스트 에이전트로, 에이전트가 없으면 ACPI로 요청한다 | 꺼져 있으면 바로 성공 |
+        | `reboot` | 운영체제에 종료를 요청해 끈 뒤 다시 켠다. 적용을 기다리던 사양(13.4)이 이때 적용된다 | 꺼져 있으면 켠다 |
+
+        - `shutdown`·`reboot`에서 운영체제가 Infra 설정의 최대 대기 시간 안에 꺼지지 않으면 작업이 `UPSTREAM_TIMEOUT`으로 실패한다. Infra는 강제로 끄지 않으므로 VM은 켜진 채로 남는다. 강제로 끌지는 Server가 정한다 (`stop`)
+        - 작업이 성공으로 끝나는 때: `start`는 Proxmox가 `running`을, `stop`·`shutdown`은 `stopped`를 보고할 때다. `reboot`는 한 번 꺼진 뒤 다시 `running`이 될 때다. 운영체제가 다 올라왔는지(게스트 에이전트 응답)는 기다리지 않는다
+        - `reboot`에서 다시 켜기가 실패하면 VM은 꺼진 채로 남고 작업이 실패한다. 적용을 기다리던 사양(13.4)으로 켜다가 노드 자원이 모자란 경우가 그렇다. Server는 `GET /vms/{vm_id}`의 `power`로 전원 상태를 맞춘다
+        - 만료·초기 설정 중 같은 사용 규칙은 Server가 판단한다. Infra는 받은 동작을 한다 ([Kotlin·Go 경계](../policies/kotlin-go-boundary.md))
+        - 접수 전에 동기로 하는 검사: 본문, 멱등 키, 이 VM을 대상으로 끝나지 않은 작업(13.1~13.4)이 있는지(있으면 409 `INVALID_STATE`), Proxmox가 VM에 잠금을 걸었는지(`VmState.lock`이 `null`이 아니면 409 `INVALID_STATE`), VM이 있는지(없으면 404 `RESOURCE_NOT_FOUND`. 맡은 노드 중 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`, 규약 2.1)
+        - 작업 실패 code: `NODE_CAPACITY`(`start`·`reboot`에서 Proxmox가 자원이 모자라 켜지 못했다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 작업 기록을 잃었으면(규약 4.2) Server는 `GET /vms/{vm_id}`의 `power`로 마무리한다. 같은 동작을 다시 보내도 결과가 같다
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VmPowerRequest'
+            example:
+              action: shutdown
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-9q8w7e6r5t4y
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /vms/{vm_id}/spec:
+    parameters:
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/RequestId'
+    patch:
+      tags: [Vm]
+      operationId: resizeVm
+      summary: VM 사양 바꾸기 (13.4)
+      description: |
+        VM의 vCPU·메모리·루트 디스크 크기를 보낸 값으로 바꾼다. 보낸 칸만 바꾸고, 값은 바꾼 뒤의 크기다 (늘릴 양이 아니다). 요청을 받으면 바로 `202`로 작업을 주고, 실제 변경은 뒤에서 한다. 단계는 `queued` → `running`이다.
+
+        - 순서: 디스크를 먼저 늘리고 그다음 vCPU·메모리를 넣는다. 실패하기 쉬운 디스크를 앞에 두어, 디스크에서 실패하면 아무것도 바뀌지 않게 한다
+        - 디스크(`ssd_gb`): 켜진 VM에서도 바로 늘어난다. VM 안의 파티션·파일시스템은 다음 부팅 때 cloud-init이 넓힌다 ([기능 정책 11번](../policies/feature-policies.md)). 지금보다 작으면 접수 전에 422 `DISK_SHRINK_NOT_ALLOWED`다. 지금과 같으면 그대로 둔다
+        - vCPU·메모리: 핫플러그를 쓰지 않는다. Proxmox 기본 설정에서 CPU·메모리 핫플러그는 꺼져 있고, 켜려면 NUMA와 운영체제 쪽 지원이 필요하기 때문이다. 그래서 켜진 VM에서는 Proxmox가 새 값을 적용 대기로 두고, 다시 켤 때 적용한다
+          - 적용되는 때: 전원 `reboot`(13.3), 또는 `stop`·`shutdown` 뒤 `start`. VM 안에서 한 재시작으로 적용된다고 기대하지 않는다
+          - 적용을 기다리는 동안 `VmState.restart_required`가 `true`다. Server는 이 값으로 "다시 시작하면 적용된다"를 안내한다
+          - 꺼진 VM은 설정에 바로 들어가 다음에 켤 때 그 값으로 켜진다. `restart_required`는 `false`로 남는다. 줄이는 것도 같다
+        - 노드 자리·할당량은 Server가 판단한다. Infra는 받은 값을 넣고, 노드를 옮기지 않는다 ([Kotlin·Go 경계](../policies/kotlin-go-boundary.md) 4장). 늘린 vCPU·메모리에 노드 자원이 모자란 것은 다시 켤 때(13.3) 드러난다
+        - 접수 전에 동기로 하는 검사: 본문(값이 있는 칸이 하나도 없으면 400 `INVALID_REQUEST`), 멱등 키, 끝나지 않은 작업과 Proxmox 잠금(409 `INVALID_STATE`, 13.3과 같다), VM이 있는지(404·503, 13.3과 같다), 디스크 줄이기(422 `DISK_SHRINK_NOT_ALLOWED`)
+        - 작업 실패 code: `NODE_CAPACITY`(디스크를 늘릴 저장소 자리가 모자라 Proxmox가 거절했다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 실패하면 그때까지 바꾼 값을 되돌리지 않는다. Server는 `GET /vms/{vm_id}`로 실제 사양을 읽어 맞춘다. 작업 기록을 잃었을 때도 같다 (규약 4.2)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VmSpecRequest'
+            example:
+              memory_mb: 8192
+              ssd_gb: 40
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-3e4r5t6y7v8p
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '500':
           $ref: '#/components/responses/Internal'
         '503':
@@ -649,7 +778,7 @@ components:
         queue_position:
           type: integer
           minimum: 0
-          description: '`queued`일 때 앞에 기다리는 작업 수. 그 밖에는 0'
+          description: '`queued`일 때 같은 줄에서 앞에 선 작업 수. 그 줄에서 지금 실행 중인 작업도 센다. 그 밖에는 0'
         created_at:
           type: string
           format: date-time
@@ -764,9 +893,32 @@ components:
       type: string
       enum: [running, stopped]
       description: Proxmox가 보고하는 전원 상태
+    VmPowerRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [start, stop, shutdown, reboot]
+          description: 전원 동작. 뜻은 `powerVm` 설명의 표와 같다
+    VmSpecRequest:
+      type: object
+      description: 바꿀 칸만 보낸다. 값이 있는 칸이 하나도 없으면 400 `INVALID_REQUEST`다
+      properties:
+        vcpu:
+          type: integer
+          minimum: 1
+        memory_mb:
+          type: integer
+          minimum: 1
+          description: 메모리 (MiB)
+        ssd_gb:
+          type: integer
+          minimum: 1
+          description: 루트 디스크 크기 (GiB). 지금보다 작으면 422 `DISK_SHRINK_NOT_ALLOWED`다
     VmState:
       type: object
-      required: [id, node, vmid, power, vcpu, memory_mb, ssd_gb, lock, provisioned, observed_at]
+      required: [id, node, vmid, power, vcpu, memory_mb, ssd_gb, lock, provisioned, restart_required, observed_at]
       properties:
         id:
           type: string
@@ -783,10 +935,11 @@ components:
         vcpu:
           type: integer
           minimum: 1
+          description: 마지막으로 설정한 vCPU 수. 적용을 기다리는 값이면 `restart_required`가 `true`다
         memory_mb:
           type: integer
           minimum: 1
-          description: 설정된 메모리 (MiB)
+          description: 마지막으로 설정한 메모리 (MiB). 적용을 기다리는 값이면 `restart_required`가 `true`다
         ssd_gb:
           type: integer
           minimum: 1
@@ -797,6 +950,9 @@ components:
         provisioned:
           type: boolean
           description: VM 만들기(13.1)를 `networking` 단계까지 모두 마쳤는지. Infra가 만들기의 마지막에 VM에 표시를 남기고, 이 표시가 있으면 `true`다. `false`면 만들다 멈춘 VM이다 (Infra가 작업 도중 다시 떴을 때 등)
+        restart_required:
+          type: boolean
+          description: 바꾼 vCPU·메모리(13.4)가 아직 적용되지 않아 VM을 다시 켜야 하는지. Proxmox에 적용 대기 값이 있으면 `true`다
         observed_at:
           type: string
           format: date-time
@@ -1028,7 +1184,7 @@ components:
           schema:
             $ref: '#/components/schemas/InternalError'
     Unprocessable:
-      description: 형식은 맞지만 실행할 수 없는 요청이다 (`IDEMPOTENCY_KEY_REUSED`). `retryable`은 `false`다
+      description: 형식은 맞지만 실행할 수 없는 요청이다 (`IDEMPOTENCY_KEY_REUSED`, `DISK_SHRINK_NOT_ALLOWED`). `retryable`은 `false`다
       content:
         application/json:
           schema:
