@@ -1141,8 +1141,12 @@ components:
     DissolutionPreviewResponse:
       type: object
       additionalProperties: false
-      required: [resources]
+      required: [teamId, resources]
       properties:
+        teamId:
+          type: string
+          pattern: '^team-[0-9a-hjkmnp-tv-z]{12}$'
+          description: 해체 전 자원을 확인한 팀의 id
         resources:
           type: array
           description: 해체 승인 시 삭제할 서비스 자원. 없으면 빈 배열이다
@@ -1156,7 +1160,7 @@ components:
                 description: 삭제 대상 자원의 GRN
               type:
                 type: string
-                enum: [vm, database, app]
+                enum: [vm, db, app]
               name:
                 type: string
     TeamDissolutionRequestResponse:
