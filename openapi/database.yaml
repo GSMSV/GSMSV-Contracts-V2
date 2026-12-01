@@ -450,6 +450,7 @@ paths:
         사용 중(`active`)인 DB만 복원한다. 요청을 받으면 DB 상태가 `restoring`이 되고, 작업이 끝나면 성공·실패와 관계없이 `active`로 돌아간다.
         복원 중에는 같은 DB의 다른 복원·삭제·이름 수정·연장이 409 `CONFLICT`다. 비밀번호 교체(7.6)는 복원 중에도 받는다 (복원은 데이터만 덮어쓰고 계정은 건드리지 않으며, 유출된 비밀번호는 바로 바꿀 수 있어야 한다).
         복원 직전 백업을 만들지 못하면 덮어쓰지 않고 operation을 `failed`로 끝낸다.
+        덮어쓰는 도중 실패하면 operation은 `failed`이고 DB는 `active`로 돌아가지만, 데이터가 일부만 바뀌었을 수 있다. 이때는 202 응답의 `pre_restore_backup`으로 다시 복원해 되돌린다.
 
         권한: 개인 본인 / 팀 팀장·DevOps
       requestBody:
@@ -462,7 +463,7 @@ paths:
               confirm_name: 주문 서비스 DB
       responses:
         '202':
-          description: 복원을 시작했다. operation `type`은 `backup.restore`
+          description: 복원을 시작했다. operation `type`은 `backup.restore`이고 `resource.status`는 `restoring`이다
           content:
             application/json:
               schema:
@@ -811,9 +812,11 @@ components:
           $ref: '#/components/schemas/OperationRef'
         resource:
           type: object
-          required: [grn]
+          required: [grn, status]
           properties:
             grn: { type: string }
+            status:
+              $ref: '#/components/schemas/DatabaseStatus'
         pre_restore_backup:
           type: object
           required: [id]
