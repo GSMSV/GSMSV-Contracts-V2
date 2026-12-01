@@ -147,6 +147,7 @@ paths:
                   invite_member: true
                   remove_member: true
                   grant_devops: true
+                  revoke_devops: true
                   transfer_leader: true
                   disband_team: true
                   leave_team: true
@@ -522,7 +523,7 @@ paths:
       summary: 팀 해체 요청 (3.14)
       description: |
         팀 해체를 관리자에게 요청한다. 승인 전에는 팀과 자원을 유지한다.
-        해체 승인 시 팀 VM·DB·함수·앱을 팀장 개인에게 넘기지 않고 모두 삭제한다.
+        이 버전에서는 팀 VM·DB·앱을 팀장 개인에게 넘기지 않고 모두 삭제한다. 서버리스 함수는 후속 범위로 둔다.
 
         권한: 팀장 또는 관리자 (동작 `disband_team`)
       responses:
@@ -554,7 +555,7 @@ paths:
       operationId: getTeamDissolutionPreview
       summary: 팀 해체 전 자원 확인 (3.13)
       description: |
-        해체 요청 전에 삭제될 팀 VM·DB·앱을 확인한다. 서버리스 함수는 아직 대상 자원에 포함하지 않는다.
+        해체 요청 전에 삭제될 팀 VM·DB·앱을 확인한다. 서버리스 함수는 이 버전의 대상에 포함하지 않으며 후속 범위로 둔다.
 
         권한: 팀장 (동작 `disband_team`)
       responses:
@@ -580,7 +581,7 @@ paths:
       operationId: approveTeamDissolution
       summary: 팀 해체 승인 (11.8)
       description: |
-        해체 요청 중인 팀의 모든 팀 자원을 삭제하는 비동기 작업을 등록한다.
+        해체 요청 중인 팀의 VM·DB·앱을 삭제하는 비동기 작업을 등록한다. 서버리스 함수는 이 버전의 대상이 아니다.
         팀은 `dissolving` 상태가 되며 자원을 팀장 개인에게 이전하지 않는다.
 
         권한: 관리자 (동작 `admin_team_dissolve`)
@@ -975,7 +976,7 @@ components:
     TeamPermissions:
       type: object
       description: 요청자가 이 팀에 할 수 있는 동작. 프론트는 버튼을 숨기는 데만 쓴다
-      required: [invite_member, remove_member, grant_devops, transfer_leader, disband_team, leave_team, resubmit_team]
+      required: [invite_member, remove_member, grant_devops, revoke_devops, transfer_leader, disband_team, leave_team, resubmit_team]
       properties:
         invite_member:
           type: boolean
@@ -983,6 +984,10 @@ components:
           type: boolean
         grant_devops:
           type: boolean
+          description: DevOps 역할을 부여할 수 있는지
+        revoke_devops:
+          type: boolean
+          description: 팀장은 대상 팀원의 DevOps 역할을 회수할 수 있고, DevOps는 본인 역할만 회수할 수 있다
         transfer_leader:
           type: boolean
         disband_team:
