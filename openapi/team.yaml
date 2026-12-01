@@ -308,6 +308,61 @@ paths:
             application/json:
               schema:
                 $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+  /api/v2/teams/{team_id}/members/{member_id}/role:
+    parameters:
+      - $ref: '#/components/parameters/TeamId'
+      - $ref: '#/components/parameters/MemberId'
+    put:
+      tags: [Team]
+      operationId: changeTeamMemberRole
+      summary: 팀원 역할 변경 (3.11)
+      description: |
+        지정한 팀원의 역할을 `devops` 또는 `member`로 바꾼다. 팀장 역할은 이 API로 변경할 수 없으며,
+        팀장 변경은 `leader-transfer`를 사용한다. DevOps 부여·회수는 감사 로그에 남긴다.
+
+        권한: 팀장 또는 관리자. DevOps는 본인의 역할을 `member`로 회수할 때만 가능하다
+        (동작 `grant_devops` / `revoke_devops`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamMemberRoleChangeRequest'
+            example:
+              role: devops
+      responses:
+        '200':
+          description: 역할을 변경했다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamMemberRoleChangeResponse'
+              example:
+                member_id: mbr-9k3m7q2p5wzh
+                role: devops
+        '400':
+          description: >-
+            `role` 형식이 잘못되었거나 `leader`를 요청했다 (`VALIDATION_FAILED`, `INVALID_RESOURCE_ID`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          description: 팀 또는 권한 확인 후 대상 멤버십이 없다 (`RESOURCE_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '409':
+          description: 대상이 팀장이라 역할을 바꿀 수 없다 (`CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
   /api/v2/teams/{team_id}/leader-transfer:
     parameters:
       - $ref: '#/components/parameters/TeamId'
@@ -1058,6 +1113,26 @@ components:
           oneOf:
             - $ref: '#/components/schemas/TeamRole'
             - type: 'null'
+    TeamMemberRoleChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [devops, member]
+          description: 팀장 역할 변경은 허용하지 않는다
+    TeamMemberRoleChangeResponse:
+      type: object
+      additionalProperties: false
+      required: [member_id, role]
+      properties:
+        member_id:
+          type: string
+          pattern: '^mbr-[0-9a-hjkmnp-tv-z]{12}$'
+        role:
+          type: string
+          enum: [devops, member]
     DissolutionPreviewResponse:
       type: object
       additionalProperties: false
