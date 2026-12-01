@@ -70,16 +70,13 @@ paths:
           description: 원본 요청 본문의 HMAC-SHA256 서명
       requestBody:
         required: true
+        description: |
+          `X-GitHub-Event: push` 요청 본문은 GitHubPushPayload 형식이어야 한다. 다른 이벤트는
+          서명을 확인한 뒤 본문을 decode하지 않고 `ignored`로 처리한다.
         content:
           application/json:
             schema:
-              anyOf:
-                - $ref: '#/components/schemas/GitHubPushPayload'
-                - type: object
-                  additionalProperties: true
-              description: |
-                `X-GitHub-Event: push`이면 GitHubPushPayload 형식이다. 다른 이벤트는 서명 확인 뒤
-                본문을 해석하지 않고 `ignored`로 처리한다.
+              $ref: '#/components/schemas/GitHubPushPayload'
       responses:
         '200':
           description: delivery의 배포 판단 결과. 중복 delivery에는 저장한 결과를 돌려준다
@@ -176,17 +173,53 @@ components:
                 login:
                   type: string
     GitHubWebhookResult:
+      description: result와 decision의 유효한 조합만 반환한다
+      oneOf:
+        - $ref: '#/components/schemas/GitHubWebhookUnknownActorResult'
+        - $ref: '#/components/schemas/GitHubWebhookLinkedActorResult'
+        - $ref: '#/components/schemas/GitHubWebhookIgnoredResult'
+    GitHubWebhookResultBase:
       type: object
-      required: [delivery_id, duplicate, result, decision]
+      required: [delivery_id, duplicate]
       properties:
         delivery_id:
           type: string
           format: uuid
         duplicate:
           type: boolean
-        result:
-          type: string
-          enum: [unknown_actor, linked_actor, ignored]
-        decision:
-          type: string
-          enum: [no_deploy, deploy_allowed, approval_required]
+    GitHubWebhookUnknownActorResult:
+      allOf:
+        - $ref: '#/components/schemas/GitHubWebhookResultBase'
+        - type: object
+          required: [result, decision]
+          properties:
+            result:
+              type: string
+              const: unknown_actor
+            decision:
+              type: string
+              const: no_deploy
+    GitHubWebhookLinkedActorResult:
+      allOf:
+        - $ref: '#/components/schemas/GitHubWebhookResultBase'
+        - type: object
+          required: [result, decision]
+          properties:
+            result:
+              type: string
+              const: linked_actor
+            decision:
+              type: string
+              enum: [deploy_allowed, approval_required]
+    GitHubWebhookIgnoredResult:
+      allOf:
+        - $ref: '#/components/schemas/GitHubWebhookResultBase'
+        - type: object
+          required: [result, decision]
+          properties:
+            result:
+              type: string
+              const: ignored
+            decision:
+              type: string
+              const: no_deploy
