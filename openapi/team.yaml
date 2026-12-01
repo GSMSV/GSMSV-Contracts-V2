@@ -1141,9 +1141,9 @@ components:
     DissolutionPreviewResponse:
       type: object
       additionalProperties: false
-      required: [teamId, resources]
+      required: [team_id, resources]
       properties:
-        teamId:
+        team_id:
           type: string
           pattern: '^team-[0-9a-hjkmnp-tv-z]{12}$'
           description: 해체 전 자원을 확인한 팀의 id
