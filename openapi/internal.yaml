@@ -1316,7 +1316,7 @@ components:
         clone_queue_length:
           type: integer
           minimum: 0
-          description: 이 노드의 클론 줄에서 기다리는 작업 수. 지금 클론 중인 작업은 세지 않는다 (`Job.queue_position`과 같은 기준)
+          description: 이 노드의 클론 줄에서 기다리는 작업 수. 지금 클론 중인 작업은 세지 않는다 (`Job.queue_position`은 실행 중인 작업도 세므로 기준이 다르다)
     NodeList:
       type: object
       required: [items]
@@ -1402,17 +1402,6 @@ components:
           type: integer
           minimum: 0
           description: 지운 규칙 수
-        applied:
-          type: boolean
-          description: 200이면 항상 `true`
-        added:
-          type: integer
-          minimum: 0
-          description: 새로 넣은 규칙 수
-        removed:
-          type: integer
-          minimum: 0
-          description: 지운 규칙 수
     FirewallRule:
       type: object
       required: [id, action, direction, protocol]
@@ -1453,6 +1442,17 @@ components:
       type: object
       required: [applied, added, removed]
       properties:
+        applied:
+          type: boolean
+          description: 200이면 항상 `true`
+        added:
+          type: integer
+          minimum: 0
+          description: 새로 넣은 규칙 수
+        removed:
+          type: integer
+          minimum: 0
+          description: 지운 규칙 수
     HttpsRoute:
       type: object
       required: [id, host, upstream]
