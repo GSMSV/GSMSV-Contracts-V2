@@ -73,7 +73,7 @@
 | `ghc` | GitHub 앱 설치 연결 | `ghc-4p8w2k9m1xza` |
 
 - GitHub의 숫자 `installation_id`와 이름이 겹치지 않도록 `ghi`가 아니라 `ghc`를 쓴다 ([GitHub Connection API](../openapi/github.yaml))
-- 소유자(사용자 또는 팀) id와 함께 쓴다 (예: `/api/v2/github/connections/{connection_id}`, 팀은 `/api/v2/teams/{team_id}/github/connections/{connection_id}`). 서버는 그 연결이 경로의 소유자에 속하는지 확인하고, 아니면 404로 거절한다
+- 개인 연결은 경로에 소유자 id를 넣지 않는다. 요청자 본인 소유로 암묵 처리한다 (`/api/v2/github/connections/{connection_id}`, 개인 앱 경로와 같은 방식). 팀 연결은 팀 id를 경로에 넣는다 (`/api/v2/teams/{team_id}/github/connections/{connection_id}`). 두 경우 모두 서버는 그 연결이 요청자가 볼 수 있는 소유자(본인 또는 그 팀)에 속하는지 확인하고, 아니면 404로 거절한다
 
 ### 작업 기록 (GRN이 없고 자기 id만 가진다)
 
