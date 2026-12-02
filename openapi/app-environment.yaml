@@ -1,0 +1,203 @@
+openapi: 3.1.0
+info:
+  title: GSMSV v2 App Environment API
+  version: 0.1.0
+  description: |
+    원터치 배포 앱 안의 환경 목록·상세 (8.42·8.43). 환경을 만들거나 바꾸는 API는 이 명세 범위 밖이다
+    (환경은 지금 앱을 만들 때 `production` 하나만 자동으로 생긴다. 수정 API는 후속 계약).
+
+    - 규칙의 원본은 [22번 권한 판단](../rules/authorization.md), [23번 자원 이름 규칙](../rules/resource-naming.md),
+      [원터치 배포](../services/one-touch-deploy.md)다
+    - 환경(`env-…`)은 앱의 하위 자원이다. GRN이 없고 `id`만 가진다. 서비스(`./app-service.yaml`)와 같은 규칙이다
+    - 부모 앱 GRN 없이 환경 id만으로 찾는 API는 없다. 실제 부모가 다른 환경 id는 404다
+    - JSON 칸 이름은 snake_case, enum 값은 소문자다
+    - 오류 본문은 공통 형식 `{ code, message, request_id, details? }`다. 아래에 적지 않은 공통 오류(400·401·404)도 모든 API에 해당한다
+    - 조회는 개인 본인 / 팀 팀원 전원이다 (서비스 API와 같다)
+    - `permissions` 키는 현재 서버의 동작 이름 소문자(`view`, `update`, `delete`)를 쓴다. `production` 환경은 지울 수 없어
+      `delete`가 항상 `false`다
+
+    칸(`cells[]`)
+
+    - 환경 상세의 `cells`는 그 환경에 속한 서비스 × 환경 칸을 서비스 생성 순서로 나열한다. 칸은 하위 자원이 아니라
+      설정값이라 각 항목에 자기 id가 없고 `service_id`로 서비스를 가리킨다
+    - `memory_mb`는 칸을 만들 때 고정으로 주는 메모리다 (`./app-service.yaml` "칸(서비스 × 환경)" 문단, 현재는 항상 512)
+    - `always_on`은 상시 실행 여부다. `worker` 서비스의 production 칸만 `true`다
+    - 칸의 실행 상태(`status`, 켜짐·잠듦 등)는 이 명세에 없다. 칸 조회·설정 수정 API(#48, 8.15·8.16)에서 정한다
+servers:
+  - url: https://{host}
+    variables:
+      host:
+        default: example.com
+security:
+  - accessToken: []
+tags:
+  - name: App Environment
+    description: 앱 안의 환경
+paths:
+  /api/v2/apps/{app_grn}/envs:
+    parameters:
+      - $ref: './app.yaml#/components/parameters/AppGrn'
+    get:
+      tags: [App Environment]
+      operationId: listAppEnvironments
+      summary: 환경 목록 (8.42)
+      description: |
+        앱의 환경만 따로 받는다. 만든 순서다. 1차는 `production` 하나뿐이라 보통 한 장이다.
+
+        권한: 개인 본인 / 팀 팀원 전원
+      parameters:
+        - $ref: './components/common.yaml#/components/parameters/Cursor'
+        - $ref: './components/common.yaml#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 환경 목록
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentPage'
+              example:
+                items:
+                  - id: env-6b1n5m9k
+                    name: production
+                    kind: standard
+                    branch: null
+                    auto_deploy: true
+                    wait_for_ci: false
+                    created_at: '2026-10-29T09:00:00Z'
+                    updated_at: '2026-10-29T09:00:00Z'
+                next_cursor: null
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+  /api/v2/apps/{app_grn}/envs/{env_id}:
+    parameters:
+      - $ref: './app.yaml#/components/parameters/AppGrn'
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [App Environment]
+      operationId: getAppEnvironment
+      summary: 환경 상세 (8.43)
+      description: |
+        환경 하나의 설정과 칸 목록을 준다.
+
+        권한: 개인 본인 / 팀 팀원 전원
+      responses:
+        '200':
+          description: 환경 상세
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentDetail'
+              example:
+                id: env-6b1n5m9k
+                name: production
+                kind: standard
+                branch: null
+                auto_deploy: true
+                wait_for_ci: false
+                cells:
+                  - service_id: service-3k7m1q5z
+                    memory_mb: 512
+                    always_on: false
+                created_at: '2026-10-29T09:00:00Z'
+                updated_at: '2026-10-29T09:00:00Z'
+                permissions: { view: true, update: true, delete: false }
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+components:
+  securitySchemes:
+    accessToken:
+      $ref: './components/common.yaml#/components/securitySchemes/accessToken'
+  parameters:
+    EnvironmentId:
+      name: env_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^env-[0-9a-hjkmnp-tv-z]{8}$'
+      example: env-6b1n5m9k
+  schemas:
+    EnvironmentKind:
+      type: string
+      enum: [standard]
+      description: 1차는 `standard` 하나뿐이다. PR 미리보기 환경 종류는 2차 범위라 여기 없다
+    EnvironmentSummary:
+      type: object
+      required: [id, name, kind, branch, auto_deploy, wait_for_ci, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          pattern: '^env-[0-9a-hjkmnp-tv-z]{8}$'
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/EnvironmentKind'
+        branch:
+          type: [string, 'null']
+          description: 자동 재배포 대상 브랜치. 서비스 소스를 아직 고르지 않았으면 null
+        auto_deploy:
+          type: boolean
+          description: 대상 브랜치에 push가 오면 자동으로 다시 배포할지. 기본값은 서버가 정한다
+        wait_for_ci:
+          type: boolean
+          description: 자동 배포 전에 CI 통과를 기다릴지. 기본값은 서버가 정한다
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    EnvironmentCell:
+      type: object
+      additionalProperties: false
+      required: [service_id, memory_mb, always_on]
+      properties:
+        service_id:
+          type: string
+          pattern: '^service-[0-9a-hjkmnp-tv-z]{8}$'
+        memory_mb:
+          type: integer
+          minimum: 1
+        always_on:
+          type: boolean
+    EnvironmentPermissions:
+      type: object
+      description: 요청자가 할 수 있는 동작. 프론트의 표시용이며 서버 권한 검사와 별개다
+      required: [view, update, delete]
+      properties:
+        view: { type: boolean }
+        update: { type: boolean }
+        delete:
+          type: boolean
+          description: production 환경은 지울 수 없어 항상 false다
+      additionalProperties: { type: boolean }
+    EnvironmentDetail:
+      allOf:
+        - $ref: '#/components/schemas/EnvironmentSummary'
+        - type: object
+          required: [cells, permissions]
+          properties:
+            cells:
+              type: array
+              items:
+                $ref: '#/components/schemas/EnvironmentCell'
+            permissions:
+              $ref: '#/components/schemas/EnvironmentPermissions'
+    EnvironmentPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/EnvironmentSummary'
+        next_cursor:
+          type: [string, 'null']
