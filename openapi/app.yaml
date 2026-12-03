@@ -162,7 +162,7 @@ paths:
 
         - 삭제 작업(`app.delete`)이 끝나지 않은 앱은 409 `CONFLICT`다
         - 삭제 작업이 일정 시간 안에 끝나지 않으면 operation을 `failed`(다시 시도 가능)로 끝내고 앱은 `deleting`에 남는다
-        - 지난 삭제 작업이 실패해 `deleting`에 남은 앱은 다시 보내면 삭제를 다시 시도한다
+        - 지난 삭제 작업이 실패해 `deleting`에 남은 앱은 다시 보내면 삭제를 다시 시도한다. 다시 보낼 때는 새 `Idempotency-Key`를 쓴다. 같은 키는 처음 접수 응답만 돌려주고 삭제를 다시 시작하지 않는다 ([API 규칙 5장](../rules/api-rules.md))
       parameters:
         - $ref: '#/components/parameters/ConfirmName'
         - $ref: '#/components/parameters/IdempotencyKey'
