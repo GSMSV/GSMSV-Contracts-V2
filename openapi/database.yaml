@@ -234,7 +234,10 @@ paths:
       description: |
         공유형은 database와 계정을 지운다. 파괴적 동작이라 `X-Confirm-Name`이 DB 이름과 정확히 같아야 한다.
         백업 파일은 7일 동안 남겨 관리자만 쓸 수 있게 한다 (11.12). 감사 로그를 남긴다.
-        만드는 중·삭제 중·복원 중인 DB는 409 `CONFLICT`다.
+        만드는 중·복원 중인 DB는 409 `CONFLICT`다. 삭제 작업(`db.delete`)이 끝나지 않은 DB도 409 `CONFLICT`다.
+
+        - 삭제 작업이 일정 시간 안에 끝나지 않으면 operation을 `failed`(다시 시도 가능)로 끝내고 DB는 `deleting`에 남는다
+        - 지난 삭제 작업이 실패해 `deleting`에 남은 DB는 다시 보내면 삭제를 다시 시도한다 (공유 DB 서버의 삭제는 여러 번 해도 결과가 같다). 다시 보낼 때는 새 `Idempotency-Key`를 쓴다. 같은 키는 처음 접수 응답만 돌려주고 삭제를 다시 시작하지 않는다 ([API 규칙 5장](../rules/api-rules.md))
 
         권한: 개인 본인 / 팀 팀장·DevOps
       parameters:
@@ -252,7 +255,7 @@ paths:
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
-          description: 만드는 중·삭제 중·복원 중인 DB다 (`CONFLICT`)
+          description: 만드는 중·복원 중이거나 삭제 작업이 끝나지 않은 DB다 (`CONFLICT`)
           content:
             application/json:
               schema:
