@@ -37,6 +37,7 @@ paths:
         - Server는 operation을 찾은 뒤 대상 자원을 자원 로더에 통과시켜 판단한다
         - operation이 없거나, 대상 자원을 볼 수 없으면 똑같이 404 `RESOURCE_NOT_FOUND`다. 둘을 구분하지 않는다
         - 삭제가 끝난 자원의 operation(예 `vm.delete` 성공)도 보관 기간 동안은 삭제 전 소유자 기준으로 같은 규칙표로 판단한다
+        - `team.dissolve`의 대상은 GRN이 없는 팀 id다. 이 operation은 관리자만 조회할 수 있다. 해체가 끝나면 팀 멤버십이 삭제되기 때문이다
       responses:
         '200':
           description: 작업 상태
@@ -87,6 +88,19 @@ paths:
                     created_at: '2026-11-12T09:00:00Z'
                     updated_at: '2026-11-12T09:01:05Z'
                     finished_at: '2026-11-12T09:01:05Z'
+                teamDissolution:
+                  summary: 팀 해체 중
+                  value:
+                    id: op-7w8k9q0p1a2s
+                    type: team.dissolve
+                    resource: { id: team-4p8w2k9m1xza }
+                    status: running
+                    stage: running
+                    queue_position: 0
+                    error: null
+                    created_at: '2026-11-12T09:00:00Z'
+                    updated_at: '2026-11-12T09:00:20Z'
+                    finished_at: null
         '400':
           $ref: './components/common.yaml#/components/responses/BadRequest'
         '401':
@@ -161,6 +175,7 @@ components:
       description: |
         지금 단계. 끝난 operation은 마지막 단계를 그대로 둔다 (실패했으면 실패한 단계).
         - `vm.create`: `queued` → `cloning` → `configuring` → `booting` → `networking`
+        - `team.dissolve`: `queued` → `running`
         - 그 밖의 작업: `queued` → `running`
         - 다른 작업 종류에 단계를 더하려면 이 `enum`과 그 자원의 명세를 함께 고친다. 목록에 없는 값은 보내지 않는다
       enum: [queued, cloning, configuring, booting, networking, running]
@@ -169,8 +184,9 @@ components:
       description: |
         작업 종류. 앞부분은 대상 자원의 접두사와 같다. Infra `Job.type`과 같은 이름을 쓴다.
         지금 쓰는 값: `vm.create`, `vm.delete`, `vm.power`, `vm.resize`, `snap.create`, `snap.delete`, `snap.restore`,
-        `db.create`, `db.delete`, `backup.restore`, `app.create`, `app.delete`, `service.delete`
-      examples: [vm.create, db.create, backup.restore]
+        `db.create`, `db.delete`, `backup.restore`, `app.create`, `app.delete`, `service.delete`, `team.dissolve`
+        `team.dissolve`는 팀 자원 삭제를 맡긴다.
+      examples: [vm.create, db.create, backup.restore, team.dissolve]
     OperationError:
       type: object
       required: [code, message, retryable]
@@ -196,10 +212,12 @@ components:
             status: { const: failed }
             error:
               $ref: '#/components/schemas/OperationError'
+          required: [status, error]
         - properties:
             status: { enum: [queued, running, succeeded, canceled] }
             error:
               type: 'null'
+          required: [status, error]
       properties:
         id:
           type: string
@@ -208,11 +226,21 @@ components:
           $ref: '#/components/schemas/OperationType'
         resource:
           type: object
-          required: [grn]
-          description: 작업 대상. 서비스 자원은 GRN, 하위 자원(스냅샷·백업)은 하위 자원 표기다
-          properties:
-            grn:
-              type: string
+          description: 작업 대상. 서비스 자원·하위 자원은 GRN 표기를 쓰고, GRN이 없는 팀 해체 작업은 팀 id를 쓴다
+          oneOf:
+            - type: object
+              required: [grn]
+              additionalProperties: false
+              properties:
+                grn:
+                  type: string
+            - type: object
+              required: [id]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  pattern: '^team-[0-9a-hjkmnp-tv-z]{12}$'
         status:
           $ref: '#/components/schemas/OperationStatus'
         stage:

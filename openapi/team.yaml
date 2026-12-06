@@ -147,6 +147,7 @@ paths:
                   invite_member: true
                   remove_member: true
                   grant_devops: true
+                  revoke_devops: true
                   transfer_leader: true
                   disband_team: true
                   leave_team: true
@@ -308,6 +309,61 @@ paths:
             application/json:
               schema:
                 $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+  /api/v2/teams/{team_id}/members/{member_id}/role:
+    parameters:
+      - $ref: '#/components/parameters/TeamId'
+      - $ref: '#/components/parameters/MemberId'
+    put:
+      tags: [Team]
+      operationId: changeTeamMemberRole
+      summary: 팀원 역할 변경 (3.11)
+      description: |
+        지정한 팀원의 역할을 `devops` 또는 `member`로 바꾼다. 팀장 역할은 이 API로 변경할 수 없으며,
+        팀장 변경은 `leader-transfer`를 사용한다. DevOps 부여·회수는 감사 로그에 남긴다.
+
+        권한: 팀장 또는 관리자. DevOps는 본인의 역할을 `member`로 회수할 때만 가능하다
+        (동작 `grant_devops` / `revoke_devops`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TeamMemberRoleChangeRequest'
+            example:
+              role: devops
+      responses:
+        '200':
+          description: 역할을 변경했다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TeamMemberRoleChangeResponse'
+              example:
+                member_id: mbr-9k3m7q2p5wzh
+                role: devops
+        '400':
+          description: >-
+            `role` 형식이 잘못되었거나 `leader`를 요청했다 (`VALIDATION_FAILED`, `INVALID_RESOURCE_ID`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          description: 팀 또는 권한 확인 후 대상 멤버십이 없다 (`RESOURCE_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '409':
+          description: 대상이 팀장이라 역할을 바꿀 수 없다 (`CONFLICT`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
   /api/v2/teams/{team_id}/leader-transfer:
     parameters:
       - $ref: '#/components/parameters/TeamId'
@@ -318,6 +374,7 @@ paths:
       description: |
         지정한 팀원에게 팀장을 넘긴다. 기존 팀장은 일반 팀원이 되고 두 역할은 한 트랜잭션에서 바뀐다.
         팀장 변경은 팀원 전원에게 알리고 감사 로그에 남긴다.
+        관리자가 요청했으나 팀원이 아니면 응답의 `my_role`은 null이다.
 
         권한: 팀장 또는 관리자 (동작 `transfer_leader`)
       requestBody:
@@ -330,7 +387,7 @@ paths:
               member_id: mbr-9k3m7q2p5wzh
       responses:
         '200':
-          description: 팀장을 넘겼다
+          description: 팀장을 넘겼다. 팀장 요청자의 `my_role`은 변경 뒤 `member`, 팀원이 아닌 관리자는 null이다
           content:
             application/json:
               schema:
@@ -466,7 +523,7 @@ paths:
       summary: 팀 해체 요청 (3.14)
       description: |
         팀 해체를 관리자에게 요청한다. 승인 전에는 팀과 자원을 유지한다.
-        해체 승인 시 팀 VM·DB·함수·앱을 팀장 개인에게 넘기지 않고 모두 삭제한다.
+        이 버전에서는 팀 VM·DB·앱을 팀장 개인에게 넘기지 않고 모두 삭제한다. 서버리스 함수는 후속 범위로 둔다.
 
         권한: 팀장 또는 관리자 (동작 `disband_team`)
       responses:
@@ -490,6 +547,32 @@ paths:
             application/json:
               schema:
                 $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+  /api/v2/teams/{team_id}/dissolution-preview:
+    parameters:
+      - $ref: '#/components/parameters/TeamId'
+    get:
+      tags: [Team]
+      operationId: getTeamDissolutionPreview
+      summary: 팀 해체 전 자원 확인 (3.13)
+      description: |
+        해체 요청 전에 삭제될 팀 VM·DB·앱을 확인한다. 서버리스 함수는 이 버전의 대상에 포함하지 않으며 후속 범위로 둔다.
+
+        권한: 팀장 (동작 `disband_team`)
+      responses:
+        '200':
+          description: 해체 시 삭제될 자원
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DissolutionPreviewResponse'
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
   /api/v2/admin/teams/{team_id}/dissolution/approve:
     parameters:
       - $ref: '#/components/parameters/TeamId'
@@ -498,7 +581,7 @@ paths:
       operationId: approveTeamDissolution
       summary: 팀 해체 승인 (11.8)
       description: |
-        해체 요청 중인 팀의 모든 팀 자원을 삭제하는 비동기 작업을 등록한다.
+        해체 요청 중인 팀의 VM·DB·앱을 삭제하는 비동기 작업을 등록한다. 서버리스 함수는 이 버전의 대상이 아니다.
         팀은 `dissolving` 상태가 되며 자원을 팀장 개인에게 이전하지 않는다.
 
         권한: 관리자 (동작 `admin_team_dissolve`)
@@ -726,10 +809,10 @@ components:
       description: 앞뒤 공백을 지운 뒤 1~30자. 다른 팀과 겹쳐도 된다
     TeamStatus:
       type: string
-      enum: [pending, approved, rejected, dissolution_requested, dissolving]
+      enum: [pending, approved, rejected, dissolution_requested, dissolving, dissolved]
       description: |
         `pending` 관리자 승인 대기, `approved` 승인됨, `rejected` 거절됨,
-        `dissolution_requested` 관리자 해체 승인 대기, `dissolving` 자원 삭제 중.
+        `dissolution_requested` 관리자 해체 승인 대기, `dissolving` 자원 삭제 중, `dissolved` 해체 완료.
     TeamRole:
       type: string
       enum: [leader, devops, member]
@@ -799,7 +882,7 @@ components:
           type: [string, 'null']
     AdminTeamStatusFilter:
       type: string
-      enum: [pending, approved, rejected, dissolution_requested, dissolving]
+      enum: [pending, approved, rejected, dissolution_requested, dissolving, dissolved]
     AdminTeamSummary:
       type: object
       required: [id, name, status, leader, member_count, created_at]
@@ -893,7 +976,7 @@ components:
     TeamPermissions:
       type: object
       description: 요청자가 이 팀에 할 수 있는 동작. 프론트는 버튼을 숨기는 데만 쓴다
-      required: [invite_member, remove_member, grant_devops, transfer_leader, disband_team, leave_team, resubmit_team]
+      required: [invite_member, remove_member, grant_devops, revoke_devops, transfer_leader, disband_team, leave_team, resubmit_team]
       properties:
         invite_member:
           type: boolean
@@ -901,6 +984,10 @@ components:
           type: boolean
         grant_devops:
           type: boolean
+          description: DevOps 역할을 부여할 수 있는지
+        revoke_devops:
+          type: boolean
+          description: 팀장은 대상 팀원의 DevOps 역할을 회수할 수 있고, DevOps는 본인 역할만 회수할 수 있다
         transfer_leader:
           type: boolean
         disband_team:
@@ -1027,7 +1114,55 @@ components:
           type: string
           pattern: '^mbr-[0-9a-hjkmnp-tv-z]{12}$'
         my_role:
-          $ref: '#/components/schemas/TeamRole'
+          description: 요청자가 팀원이 아닌 관리자이면 null, 팀장인 요청자는 이전 뒤 member다
+          oneOf:
+            - $ref: '#/components/schemas/TeamRole'
+            - type: 'null'
+    TeamMemberRoleChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [devops, member]
+          description: 팀장 역할 변경은 허용하지 않는다
+    TeamMemberRoleChangeResponse:
+      type: object
+      additionalProperties: false
+      required: [member_id, role]
+      properties:
+        member_id:
+          type: string
+          pattern: '^mbr-[0-9a-hjkmnp-tv-z]{12}$'
+        role:
+          type: string
+          enum: [devops, member]
+    DissolutionPreviewResponse:
+      type: object
+      additionalProperties: false
+      required: [team_id, resources]
+      properties:
+        team_id:
+          type: string
+          pattern: '^team-[0-9a-hjkmnp-tv-z]{12}$'
+          description: 해체 전 자원을 확인한 팀의 id
+        resources:
+          type: array
+          description: 해체 승인 시 삭제할 서비스 자원. 없으면 빈 배열이다
+          items:
+            type: object
+            additionalProperties: false
+            required: [grn, type, name]
+            properties:
+              grn:
+                type: string
+                description: 삭제 대상 자원의 GRN
+              type:
+                type: string
+                enum: [vm, db, app]
+              name:
+                type: string
     TeamDissolutionRequestResponse:
       type: object
       required: [status]
@@ -1060,6 +1195,7 @@ components:
               format: date-time
         resource:
           type: object
+          additionalProperties: false
           required: [id, status]
           properties:
             id:
