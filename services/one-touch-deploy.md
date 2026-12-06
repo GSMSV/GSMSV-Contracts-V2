@@ -153,5 +153,5 @@ grn:{소유자 id}:app-…                 ← 23번 서비스 자원 (소유자
 
 | 항목 | 정하는 사람 |
 |---|---|
-| 앱 API의 나머지 상태 이름과 칸·배포 API 구조 | 백엔드·프론트엔드 담당. 앱 API의 이번 범위는 [OpenAPI](../openapi/app.yaml), 서비스 API는 [App Service API](../openapi/app-service.yaml), 환경 목록·상세는 [App Environment API](../openapi/app-environment.yaml)에 있다. 환경 수정·칸 조회·설정 수정 API는 후속 계약(#48) |
+| 앱 API의 나머지 상태 이름과 배포 API 구조 | 백엔드·프론트엔드 담당. 앱 API의 이번 범위는 [OpenAPI](../openapi/app.yaml), 서비스 API는 [App Service API](../openapi/app-service.yaml), 환경 목록·상세·수정은 [App Environment API](../openapi/app-environment.yaml), 칸 상세·설정 수정은 [App Cell API](../openapi/app-cell.yaml)에 있다. 칸 실행 상태를 실제로 추적하는 시점과 배포 기록·변수 API는 후속 계약 |
 | 빌드·실행 환경의 나머지 구성과 Server→Infra 호출 방식 | 인프라·백엔드 담당. 앱×환경 namespace와 삭제 책임은 위에 정했다 |
