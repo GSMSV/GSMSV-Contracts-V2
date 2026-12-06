@@ -686,12 +686,25 @@ paths:
 
         - 꺼진 VM만 되돌린다. 켜져 있으면 409 `INVALID_STATE`다. Server가 먼저 끈다 (13.3)
         - 되돌린 뒤에도 VM은 꺼진 채로 둔다. 메모리 상태가 없는 스냅샷이기 때문이다. 켜는 것은 Server가 한다 (13.3)
-        - 디스크 내용만 되돌린다. Proxmox 스냅샷은 VM 설정(vCPU·메모리·디스크 크기)도 함께 담지만, Infra는 되돌린 뒤 vCPU·메모리·디스크 크기를 되돌리기 전 값으로 다시 맞춘다. 스냅샷을 찍은 뒤 바꾼 사양(13.4)이 되살아나 Server의 사양·할당량과 어긋나지 않게 하려는 것이다
-        - 접수 전에 동기로 하는 검사: 멱등 키, 이 VM의 끝나지 않은 작업과 Proxmox 잠금(409 `INVALID_STATE`, 13.3과 같다), VM과 스냅샷이 있는지(404·503, 13.3과 같다), 전원(켜져 있으면 409 `INVALID_STATE`)
-        - 작업 실패 code: `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
-        - 작업 기록을 잃었으면 Server는 `GET /vms/{vm_id}`를 본다. `lock`이 있으면 잠시 뒤 다시 묻고, 없으면 같은 되돌리기를 다시 보낸다. VM이 꺼진 채라면 다시 되돌려도 결과가 같다
+        - 디스크 내용만 되돌린다. Proxmox 스냅샷은 VM 설정(vCPU·메모리·디스크 크기)도 함께 담는다. 그래서 Infra는 되돌린 뒤 vCPU·메모리·디스크 크기를 본문 값으로 다시 맞춘다. Server는 DB에 있는 지금 사양을 싣는다. 스냅샷을 찍은 뒤 바꾼 사양(13.4)이 되살아나 Server의 사양·할당량과 어긋나지 않게 하려는 것이다
+          - 맞출 값을 Infra가 되돌리기 전에 읽지 않고 본문으로 받는 이유: 되돌린 뒤 사양 맞추기가 실패하면 VM 설정은 이미 스냅샷 때 값이다. 다시 보낸 요청이 그때 읽는 "되돌리기 전 값"도 스냅샷 때 값이라 원래 사양을 잃는다
+          - 순서는 사양 바꾸기(13.4)와 같다. 디스크를 먼저 늘리고 그다음 vCPU·메모리를 넣는다. 디스크는 줄이지 않는다
+        - 접수 전에 동기로 하는 검사: 본문(칸이 없거나 1보다 작으면 400 `INVALID_REQUEST`), 멱등 키, 이 VM의 끝나지 않은 작업과 Proxmox 잠금(409 `INVALID_STATE`, 13.3과 같다), VM과 스냅샷이 있는지(404·503, 13.3과 같다), 전원(켜져 있으면 409 `INVALID_STATE`), 디스크 줄이기(`ssd_gb`가 지금 디스크보다 작으면 422 `DISK_SHRINK_NOT_ALLOWED`, 13.4와 같다)
+        - 작업 실패 code: `NODE_CAPACITY`(디스크를 늘릴 저장소 자리가 모자라 Proxmox가 거절했다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 실패하면 그때까지 바꾼 것을 되돌리지 않는다. 같은 본문으로 다시 보내면 디스크 내용과 사양이 모두 맞는다
+        - 작업 기록을 잃었으면 Server는 `GET /vms/{vm_id}`를 본다. `lock`이 있으면 잠시 뒤 다시 묻고, 없으면 같은 본문으로 같은 되돌리기를 다시 보낸다. VM이 꺼진 채라면 다시 되돌려도 결과가 같다
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SnapshotRestoreRequest'
+            example:
+              vcpu: 4
+              memory_mb: 8192
+              ssd_gb: 40
       responses:
         '202':
           description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
@@ -1183,6 +1196,22 @@ components:
           type: string
           pattern: '^snap-[0-9a-hjkmnp-tv-z]{8}$'
           description: 만들 스냅샷의 자원 id. Proxmox 스냅샷 이름이 된다
+    SnapshotRestoreRequest:
+      type: object
+      required: [vcpu, memory_mb, ssd_gb]
+      description: 되돌린 뒤 맞출 사양이다. Server DB에 있는 이 VM의 지금 사양을 싣는다
+      properties:
+        vcpu:
+          type: integer
+          minimum: 1
+        memory_mb:
+          type: integer
+          minimum: 1
+          description: 메모리 (MiB)
+        ssd_gb:
+          type: integer
+          minimum: 1
+          description: 루트 디스크 크기 (GiB). 지금 디스크보다 작으면 422 `DISK_SHRINK_NOT_ALLOWED`다
     VmState:
       type: object
       required: [id, node, vmid, power, vcpu, memory_mb, ssd_gb, lock, provisioned, restart_required, snapshots, observed_at]
