@@ -33,7 +33,7 @@ info:
 
     | 상태 | code | 뜻 |
     |---|---|---|
-    | 400 | `VALIDATION_FAILED` | 이름이 `^[A-Z_][A-Z0-9_]*$`가 아니거나, 본문의 `value`·`secret`이 없거나 형식이 틀렸다 |
+    | 400 | `VALIDATION_FAILED` | 이름이 `^[A-Z_][A-Z0-9_]*$`가 아니거나 255자를 넘거나, 본문의 `value`·`secret`이 없거나 형식이 틀렸다 |
     | 400 | `RESERVED_NAME` | GSMSV가 칸에 주입하는 이름이다. 목록은 서버 설정값이고 1차는 `PORT`다 |
     | 413 | `PAYLOAD_TOO_LARGE` | 저장하면 그 칸 변수 전체의 이름+값 UTF-8 바이트 합계가 32 KB(32,768바이트)를 넘는다 |
 
@@ -133,10 +133,11 @@ components:
       name: name
       in: path
       required: true
-      description: 변수 이름. 대문자·숫자·밑줄만 쓰고 숫자로 시작하지 않는다
+      description: 변수 이름. 대문자·숫자·밑줄만 쓰고 숫자로 시작하지 않는다. 255자 이하
       schema:
         type: string
         pattern: '^[A-Z_][A-Z0-9_]*$'
+        maxLength: 255
   schemas:
     PutVariableRequest:
       type: object
