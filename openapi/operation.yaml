@@ -169,7 +169,7 @@ components:
       description: |
         작업 종류. 앞부분은 대상 자원의 접두사와 같다. Infra `Job.type`과 같은 이름을 쓴다.
         지금 쓰는 값: `vm.create`, `vm.delete`, `vm.power`, `vm.resize`, `snap.create`, `snap.delete`, `snap.restore`,
-        `db.create`, `db.delete`, `backup.restore`, `app.create`, `app.delete`, `service.delete`
+        `db.create`, `db.delete`, `backup.restore`, `app.create`, `app.delete`, `service.delete`, `deployment.create`
       examples: [vm.create, db.create, backup.restore]
     OperationError:
       type: object
