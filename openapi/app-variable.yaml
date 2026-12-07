@@ -1,0 +1,168 @@
+openapi: 3.1.0
+info:
+  title: GSMSV v2 App Variable API
+  version: 0.1.0
+  description: |
+    원터치 배포 칸 변수 넣기·바꾸기·지우기 (8.17·8.18, #84).
+
+    - 규칙의 원본은 [22번 권한 판단](../rules/authorization.md), [23번 자원 이름 규칙](../rules/resource-naming.md),
+      [원터치 배포](../services/one-touch-deploy.md) 6장이다. 비밀 변수 규칙은 [서버리스](../services/serverless.md) 10장과 같다
+    - 변수는 칸(서비스 × 환경)마다 둔다. 칸처럼 자기 id가 없고 이름으로 가리킨다. 같은 칸 안에서 이름은 겹치지 않는다
+    - 경로는 칸 API(`./app-cell.yaml`)와 같은 "전용 명사 경로 구간을 잇는" 방식에 `/variables/{name}`만 더한다
+    - 부모 앱 GRN 없이 서비스·환경 id만으로 찾는 API는 없다. 서비스 id·환경 id의 실제 부모가 요청의 앱과 다르면 404,
+      환경이 그 서비스와 같은 앱에 속하지 않으면 404다 (`./app-cell.yaml`과 같다)
+    - 변수 읽기는 칸 상세(8.15, `./app-cell.yaml`의 `CellDetail.variables`)가 한다. 이 API는 쓰기만 한다
+    - JSON 칸 이름은 snake_case다
+    - 오류 본문은 공통 형식 `{ code, message, request_id, details? }`다. 아래에 적지 않은 공통 오류(400·401·404)도 모든 API에 해당한다
+    - 권한: 개인 본인 / 팀 팀장·DevOps (설정값 바꾸기, `services/one-touch-deploy.md` 2장)
+
+    비밀 변수
+
+    - `secret: true`인 변수의 값은 저장한 뒤 누구에게도 다시 보여 주지 않는다. 응답의 `value`는 항상 `null`이다
+    - 서버는 비밀 값을 암호화해 저장하고, 평문을 로그·감사 로그에 남기지 않는다. 실행 로그에 찍힌 비밀 값은 가린다
+    - 빌드에는 일반 변수(`secret: false`)만 넘긴다. 비밀 변수는 실행할 때만 넣는다
+    - 비밀 변수를 넣거나 바꾸거나 지우면 감사 로그에 남긴다 (변수 이름과 동작만, 값은 남기지 않는다)
+
+    재시작
+
+    - 변수를 저장하거나 지우면 그 칸을 **빌드 없이** 재시작한다 (`services/one-touch-deploy.md` 6장)
+    - 1차는 빌드·배포 러너가 없어 서버가 재시작 요청만 기록하고 `restarting: true`를 준다. 러너가 생기면 기록한 요청을 읽어
+      재시작한다
+
+    변수 오류 `code`
+
+    | 상태 | code | 뜻 |
+    |---|---|---|
+    | 400 | `VALIDATION_FAILED` | 이름이 `^[A-Z_][A-Z0-9_]*$`가 아니거나 255자를 넘거나, 본문의 `value`·`secret`이 없거나 형식이 틀렸다 |
+    | 400 | `RESERVED_NAME` | GSMSV가 칸에 주입하는 이름이다. 목록은 서버 설정값이고 1차는 `PORT`다 |
+    | 413 | `PAYLOAD_TOO_LARGE` | 저장하면 그 칸 변수 전체의 이름+값 UTF-8 바이트 합계가 32 KB(32,768바이트)를 넘는다 |
+
+    이 API에 없는 것
+
+    - **공유 변수·참조 변수** (Railway의 shared·reference variable): 1차 범위 밖이다 (`services/one-touch-deploy.md` 10장 "1차에서 하지 않는 것")
+    - **여러 변수 한 번에 바꾸기**: 1차 범위 밖이다. 변수마다 이 API를 부른다
+servers:
+  - url: https://{host}
+    variables:
+      host:
+        default: example.com
+security:
+  - accessToken: []
+tags:
+  - name: App Variable
+    description: 앱 칸(서비스 × 환경)의 환경변수
+paths:
+  /api/v2/apps/{app_grn}/services/{service_id}/envs/{env_id}/variables/{name}:
+    parameters:
+      - $ref: './app.yaml#/components/parameters/AppGrn'
+      - $ref: './app-service.yaml#/components/parameters/ServiceId'
+      - $ref: './app-environment.yaml#/components/parameters/EnvironmentId'
+      - $ref: '#/components/parameters/VariableName'
+    put:
+      tags: [App Variable]
+      operationId: putCellVariable
+      summary: 칸 변수 넣기·바꾸기 (8.17)
+      description: |
+        그 칸에 변수를 넣는다. 같은 이름이 있으면 값과 비밀 표시를 새 값으로 바꾼다. 저장하면 그 칸을 빌드 없이 재시작한다.
+
+        권한: 개인 본인 / 팀 팀장·DevOps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PutVariableRequest'
+            example:
+              value: postgres
+              secret: false
+      responses:
+        '200':
+          description: 저장했다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PutVariableResponse'
+              examples:
+                plain:
+                  value: { name: DB_USER, secret: false, value: postgres, restarting: true }
+                secret:
+                  value: { name: API_KEY, secret: true, value: null, restarting: true }
+        '400':
+          description: 요청 형식 오류(`VALIDATION_FAILED`) 또는 예약 이름(`RESERVED_NAME`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+        '413':
+          description: 그 칸 변수 전체가 32 KB를 넘는다 (`PAYLOAD_TOO_LARGE`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+    delete:
+      tags: [App Variable]
+      operationId: deleteCellVariable
+      summary: 칸 변수 지우기 (8.18)
+      description: |
+        그 칸에서 변수를 지운다. 지우면 그 칸을 빌드 없이 재시작한다. 그 이름의 변수가 없으면 404다.
+
+        권한: 개인 본인 / 팀 팀장·DevOps
+      responses:
+        '204':
+          description: 지웠다
+        '400':
+          $ref: './components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: './components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
+components:
+  securitySchemes:
+    accessToken:
+      $ref: './components/common.yaml#/components/securitySchemes/accessToken'
+  parameters:
+    VariableName:
+      name: name
+      in: path
+      required: true
+      description: 변수 이름. 대문자·숫자·밑줄만 쓰고 숫자로 시작하지 않는다. 255자 이하
+      schema:
+        type: string
+        pattern: '^[A-Z_][A-Z0-9_]*$'
+        maxLength: 255
+  schemas:
+    PutVariableRequest:
+      type: object
+      additionalProperties: false
+      required: [value, secret]
+      properties:
+        value:
+          type: string
+          description: 변수 값. 빈 문자열도 된다
+        secret:
+          type: boolean
+          description: 비밀 변수인지. `true`면 저장한 뒤 값을 다시 보여 주지 않는다
+    PutVariableResponse:
+      type: object
+      additionalProperties: false
+      required: [name, secret, value, restarting]
+      description: 칸 상세(8.15)의 `VariableView`(`./app-cell.yaml`)에 `restarting`을 더한 모양이다
+      properties:
+        name:
+          type: string
+        secret:
+          type: boolean
+        value:
+          type: [string, 'null']
+          description: "비밀 변수(`secret: true`)는 항상 `null`이다"
+        restarting:
+          type: boolean
+          description: 칸 재시작을 요청했는지. 1차는 러너가 없어 요청만 기록하고 항상 `true`다
