@@ -44,7 +44,7 @@ info:
     |---|---|---|
     | 400 | `VALIDATION_FAILED` | `commit` 형식이 틀리다, 환경 브랜치에 없는 커밋이다, 이미지 소스에 `commit`을 보냈다 (`details.fields`에 `commit`) |
     | 409 | `APP_SUSPENDED` | 만료로 정지된(`suspended`) 앱이다. 연장하면 다시 배포할 수 있다 |
-    | 409 | `CONFLICT` | 소스 종류가 `archive`다(`/archive`를 쓴다), 환경에 브랜치가 없다, GitHub 연결이 `connected`가 아니다, 앱·서비스가 삭제 중이다 |
+    | 409 | `CONFLICT` | 소스 종류가 `archive`다(`/archive`를 쓴다), 환경 브랜치가 없다(정하지 않았거나 GitHub에 없다), GitHub 연결이 `connected`가 아니다, 앱·서비스가 삭제 중이다 |
     | 503 | `UPSTREAM_UNAVAILABLE` | GitHub API가 응답하지 않는다. 502는 쓰지 않는다 |
 servers:
   - url: https://{host}
@@ -132,6 +132,7 @@ paths:
         권한 없는 사람의 push로 배포되지 않은 커밋을 팀장·DevOps(개인 앱은 소유자)가 내보낼 때도 이 API를 쓴다.
 
         - 소스가 GitHub: `commit`이 없으면 환경 브랜치(`branch`)의 최신 커밋을 GitHub에 물어 쓴다.
+          환경 브랜치를 정하지 않았거나 GitHub에서 찾지 못하면 409 `CONFLICT`다.
           `commit`을 보내면 연결한 저장소의 환경 브랜치 최신 커밋이거나 그 조상이어야 한다. 아니면 400 `VALIDATION_FAILED`다
           (다른 저장소·브랜치의 커밋을 빌드하지 않게 한다)
         - 소스가 이미지: 서비스에 저장된 이미지(태그 포함)로 배포한다. `commit`을 보내면 400 `VALIDATION_FAILED`다
