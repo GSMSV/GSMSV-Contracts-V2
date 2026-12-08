@@ -19,7 +19,7 @@ info:
     | 409 | `CONFLICT` | 외부 포트를 선점하다 충돌했다. 다시 시도한다 |
     | 409 | `ALREADY_EXISTS` | 이미 쓰는 서브도메인이다 (전체 서비스 기준) |
     | 409 | `VM_NO_INTERNAL_IP` | VM에 내부 IP가 아직 없다 |
-    | 422 | `QUOTA_EXCEEDED` | 개수 한도 초과 (커스텀 포트 30개, 도메인 VM당 2개 등) |
+    | 422 | `QUOTA_EXCEEDED` | 개수 한도 초과 (커스텀 포트 30개, 도메인 VM당 2개, 방화벽 규칙 VM당 20개 등) |
     | 502 | `GATEWAY_SYNC_FAILED` | 게이트웨이 반영에 실패했다. 저장한 기록은 지운다 |
     | 503 | `NO_FREE_PORT` | 100번 시도해도 빈 외부 포트를 못 찾았다 |
     | 503 | `UPSTREAM_UNAVAILABLE` | 가상화 서버가 응답하지 않는다 |
@@ -353,6 +353,7 @@ paths:
       summary: 방화벽 규칙 추가 (5.15)
       description: |
         목적지는 입력과 상관없이 그 VM의 내부 IP로 강제한다. 규칙을 추가하면 VM 방화벽을 켠다.
+        VM당 20개까지다. 넘으면 422 `QUOTA_EXCEEDED`이고 `details`에 한도와 쓰는 개수를 준다.
 
         권한: 개인 본인 / 팀 팀장·DevOps
       requestBody:
@@ -385,6 +386,8 @@ paths:
           $ref: './components/common.yaml#/components/responses/Forbidden'
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/QuotaExceeded'
         '503':
           $ref: '#/components/responses/UpstreamUnavailable'
   /api/v2/vms/{vm_grn}/firewall-rules/{fwrule_id}:
