@@ -60,13 +60,13 @@
   - vCPU는 1개다
   - GSMSV는 cloud-init 클라우드 이미지로 VM을 주므로, 공식 문서에 클라우드 이미지 값이 있으면 그 값을 쓴다. 공식 문서의 GB는 GiB로 읽는다
   - SSD 최소값은 템플릿 디스크 크기보다 작을 수 없다. Proxmox는 디스크를 줄이는 것을 지원하지 않기 때문이다 (실제 최소 SSD = 운영체제 최소 저장 공간과 템플릿 디스크 크기 중 큰 값)
-- **고를 수 있는 운영체제**: Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Debian 13
+- **고를 수 있는 운영체제**: Ubuntu Server 22.04 LTS, Ubuntu Server 24.04 LTS, Debian 13
 - 운영체제 목록과 운영체제별 최소 사양은 서버 설정값이고, 클라이언트에는 운영체제 목록 API로 준다 ([VM API](../openapi/vm.yaml) 4.1). 실제 최소 SSD는 Server가 설정의 템플릿 디스크 크기로 계산해 준다
 
 | 운영체제 | RAM 최소 | 저장 최소 | 출처 |
 |---|---|---|---|
-| Ubuntu 22.04 LTS | 1 GB | 4 GB | 22.04 전용 공식 값이 없어 24.04 클라우드 이미지 값을 쓴다 |
-| Ubuntu 24.04 LTS | 1 GB | 4 GB | [Ubuntu Server 문서](https://ubuntu.com/server/docs/reference/installation/system-requirements/) |
+| Ubuntu Server 22.04 LTS | 1 GB | 4 GB | 22.04 전용 공식 값이 없어 24.04 클라우드 이미지 값을 쓴다 |
+| Ubuntu Server 24.04 LTS | 1 GB | 4 GB | [Ubuntu Server 문서](https://ubuntu.com/server/docs/reference/installation/system-requirements/) |
 | Debian 13 | 512 MB | 4 GB | [Debian 설치 안내서 3.4](https://www.debian.org/releases/trixie/amd64/ch03s04.en.html) |
 
 - 디스크(SSD)는 **늘리기만** 할 수 있다. 늘린 뒤 재부팅하면 cloud-init이 루트 파티션과 파일시스템을 자동으로 넓힌다
