@@ -353,7 +353,7 @@ paths:
       summary: 방화벽 규칙 추가 (5.15)
       description: |
         목적지는 입력과 상관없이 그 VM의 내부 IP로 강제한다. 규칙을 추가하면 VM 방화벽을 켠다.
-        VM당 20개까지다. 넘으면 422 `QUOTA_EXCEEDED`이고 `details`에 한도와 쓰는 개수를 준다.
+        VM당 20개까지다. 넘으면 422 `QUOTA_EXCEEDED`이고 `details.limit`에 한도, `details.used`에 쓰고 있는 개수를 준다.
 
         권한: 개인 본인 / 팀 팀장·DevOps
       requestBody:
@@ -463,7 +463,7 @@ components:
           schema:
             $ref: './components/common.yaml#/components/schemas/ErrorResponse'
     QuotaExceeded:
-      description: 개수 한도 초과 (`QUOTA_EXCEEDED`). `details`에 한도와 쓰는 개수
+      description: 개수 한도 초과 (`QUOTA_EXCEEDED`). `details.limit`에 한도, `details.used`에 지금 쓰고 있는 개수를 준다
       content:
         application/json:
           schema:
