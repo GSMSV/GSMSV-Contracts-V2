@@ -213,6 +213,9 @@ paths:
       description: |
         노드마다 사용량과 할당 현황을 준다. 조회가 실패한 노드는 오류가 아니라 `online: false`로 표시한다.
 
+        - 오프라인 노드의 `usage`는 `null`이다
+        - `allocation`은 오프라인이어도 준다. `allocated`는 Server DB의 할당 합계라 늘 있고, `allocatable`은 노드 총량으로 계산하므로 오프라인이면 `null`이다
+
         권한: 관리자
       responses:
         '200':
@@ -416,7 +419,9 @@ components:
       required: [allocated, allocatable]
       properties:
         allocated: { type: number }
-        allocatable: { type: number }
+        allocatable:
+          type: [number, 'null']
+          description: 노드 총량과 할당 상한으로 계산한다. 노드가 오프라인이면 `null`이다
     InfraNode:
       type: object
       required: [node, online, usage, allocation, clone_queue_length]
@@ -424,7 +429,8 @@ components:
         node: { type: string }
         online: { type: boolean }
         usage:
-          type: object
+          type: [object, 'null']
+          description: 노드가 오프라인이면 `null`이다
           required: [cpu_percent, memory_used_gb, memory_total_gb, uptime_sec]
           properties:
             cpu_percent: { type: number }
