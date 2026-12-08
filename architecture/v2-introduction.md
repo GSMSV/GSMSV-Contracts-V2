@@ -80,7 +80,7 @@
 | 사용자가 할 수 있는 일 | 확정한 규칙 요약 | 원본 |
 |---|---|---|
 | VM 신청 | 개인 VM과 팀 VM 생성 화면을 따로 둔다. 진행 상태를 단계(대기 → 복제 → 설정 → 부팅 → 네트워크 등록 → 완료)로 보여 준다 | [기능별 정책](../policies/feature-policies.md) 5번 |
-| 사양 고르기 | 티어 대신 슬라이더로 vCPU·RAM·SSD를 직접 고른다. 운영체제는 Ubuntu 22.04 LTS·24.04 LTS, Debian 13 | [할당량](../policies/quota.md) 5장 |
+| 사양 고르기 | 티어 대신 슬라이더로 vCPU·RAM·SSD를 직접 고른다. 운영체제는 Ubuntu Server 22.04 LTS·24.04 LTS, Debian 13 | [할당량](../policies/quota.md) 5장 |
 | VM 관리 | 전원 제어, 사양 변경(디스크는 늘리기만), 스냅샷, 포트포워딩, 방화벽, HTTPS 도메인 연결 | [팀·권한](../rules/team-ownership.md) 2.2 |
 | 사용 기간 | 개인 VM은 14일, 연장은 만료 7일 전부터 14일씩. 연장하지 않으면 정지 → 3일 유예 → 삭제 | [기능별 정책](../policies/feature-policies.md) 8번 |
 | 알림 | 만료·삭제 같은 필수 알림은 학교 이메일로도 보낸다. Discord 연결은 선택이다 | [기능별 정책](../policies/feature-policies.md) 19번 |
