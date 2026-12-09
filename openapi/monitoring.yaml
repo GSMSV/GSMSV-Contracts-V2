@@ -214,7 +214,9 @@ paths:
         노드마다 사용량과 할당 현황을 준다. 조회가 실패한 노드는 오류가 아니라 `online: false`로 표시한다.
 
         - 오프라인 노드의 `usage`는 `null`이다
-        - `allocation`은 오프라인이어도 준다. `allocated`는 Server DB의 할당 합계라 늘 있고, `allocatable`은 노드 총량으로 계산하므로 오프라인이면 `null`이다
+        - `allocation`은 오프라인이어도 준다. `allocated`는 Server DB의 할당 합계라 늘 있고, `allocatable`은 내부 API 13.8의 `total`·`configured`로 계산하므로 오프라인이면 `null`이다
+        - `allocated`: 그 노드에 있는 GSMSV 관리 VM의 사양 합계 (Server DB 기준, [27번](../policies/quota.md) 1장처럼 꺼진 VM·삭제 중인 VM도 센다)
+        - `allocatable`: GSMSV 관리 VM에 줄 수 있는 총량. 할당 상한(27번 1장: `total`에 배수를 곱한 값)에서 관리 밖 VM 몫(`configured` − 그 노드 관리 VM의 DB 합계)을 뺀다. 0보다 작으면 0이다. 남은 여유는 `allocatable − allocated`다
 
         권한: 관리자
       responses:
@@ -421,7 +423,7 @@ components:
         allocated: { type: number }
         allocatable:
           type: [number, 'null']
-          description: 노드 총량과 할당 상한으로 계산한다. 노드가 오프라인이면 `null`이다
+          description: GSMSV 관리 VM에 줄 수 있는 총량. 할당 상한에서 관리 밖 VM 몫을 뺀다 (계산은 11.13 설명). 노드가 오프라인이면 `null`이다
     InfraNode:
       type: object
       required: [node, online, usage, allocation, clone_queue_length]
