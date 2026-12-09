@@ -297,6 +297,8 @@ paths:
         | `orphan` | 이름이 VM id 형식인데 `managed` 조건에 맞는 기록이 없다. 기록이 없거나 삭제가 끝난 표시만 남은 경우(지우다 남은 VM), 같은 id의 기록이 다른 노드나 다른 `vmid`를 가리키는 경우(VM은 노드를 옮기지 않으므로 기록과 다른 곳에 있는 사본이다)다 |
         | `unmanaged` | 이름이 VM id 형식이 아니다(빈 이름 포함). 템플릿은 이름과 상관없이 `unmanaged`다 (GSMSV가 VM으로 만든 것이 아니다) |
 
+        v1에서 옮겨 온 VM도 옮길 때 Proxmox VM 이름을 v2 VM id로 바꾼다. 그래서 옮겨 온 VM도 위 기준으로 `managed`가 된다
+
         권한: 관리자
       responses:
         '200':
