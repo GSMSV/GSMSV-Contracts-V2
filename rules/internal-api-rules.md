@@ -226,7 +226,6 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 |---|---|
 | 서비스 사이 인증의 방식과 자격증명 | 비공개 문서 (백엔드·Go 담당) |
 | VM 엔드포인트 (지표) | Go VM 엔진 구현 전 명세 PR |
-| 웹 API 방화벽 규칙의 기본 `action`(`accept`)과 허용 목록 안내. 기본 정책이 `ACCEPT`라 `accept`만으로는 효과가 없다 | Server·웹 담당 (명세 `PUT /network/vms/{vm_id}/firewall`) |
 | Kubernetes 테넌트, 원터치 배포·서버리스의 Server → Infra 호출 | 서비스 실행 환경을 정한 뒤 명세 PR |
 | 조정 간격 값 (7장) | 운영하며 정하는 설정값 |
 | VM 준비 확인(`networking` 단계)과 정상 종료(전원 `shutdown`·`reboot`)의 최대 대기 시간, 노드마다 동시에 도는 스냅샷 작업 수 | 실제 Proxmox 시험에서 재고 정하는 Infra 설정값 |
