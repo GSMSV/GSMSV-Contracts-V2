@@ -395,7 +395,8 @@ paths:
       description: |
         그 노드에 **실제로 있는** VM을 준다. 관리 밖 VM과 템플릿도 모두 넣는다. 캐시를 쓰지 않고 바로 묻는다 (고아 VM을 찾는 데 쓰므로 지금 값이어야 한다).
 
-        - 관리 여부(`managed`/`orphan`/`unmanaged`)는 Infra가 정하지 않는다. Server가 `name`을 VM id 형식으로 검사하고 DB와 비교해 정한다 (Infra는 DB를 보지 않는다, 규약 1장)
+        - 관리 여부(`managed`/`orphan`/`unmanaged`)는 Infra가 정하지 않는다. Server가 `name`·`template`을 보고 DB와 비교해 정한다. 기준은 외부 API 11.15(`monitoring.yaml`)에 있다 (Infra는 DB를 보지 않는다, 규약 1장)
+        - 순서는 정하지 않는다. 외부 API 11.15가 `vmid` 오름차순으로 주므로 Server가 정렬한다
         - `name`은 Proxmox VM 이름 그대로다. GSMSV가 만든 VM이면 `vm_id`와 같다 (규약 2.1)
         - 노드가 Infra가 맡은 노드가 아니면 404 `RESOURCE_NOT_FOUND`, 그 노드가 응답하지 않으면 503 `UPSTREAM_UNAVAILABLE`이다
       responses:
