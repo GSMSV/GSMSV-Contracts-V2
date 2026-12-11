@@ -112,7 +112,7 @@ paths:
 
         다시 연결
         - 매번 전체 상태를 보내므로 `Last-Event-ID`는 쓰지 않는다. 끊기면 다시 연결해 첫 이벤트로 지금 상태를 받는다
-        - 브라우저 `EventSource`는 헤더를 못 붙이므로 `access_token` 쿠키로 인증한다 (같은 사이트 요청)
+        - 브라우저 `EventSource`는 헤더를 못 붙이므로 `__Host-access_token` 쿠키로 인증한다 (같은 사이트 요청. 읽기 요청이라 Origin 검사 대상이 아니다)
       responses:
         '200':
           description: 진행 스트림
