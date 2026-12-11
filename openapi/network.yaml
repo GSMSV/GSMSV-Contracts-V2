@@ -327,6 +327,8 @@ paths:
       operationId: listFirewallRules
       summary: 방화벽 규칙 목록 (5.14)
       description: |
+        학생이 만든 규칙만 나온다. 포트포워딩·HTTPS 도메인 때문에 자동으로 열린 포트, IP 사칭 막기, GSMSV 안쪽 망 차단 같은 시스템 규칙은 나오지 않는다 (5.15의 「기본 동작」).
+
         권한: 본인·팀원 전원·관리자
       parameters:
         - $ref: './components/common.yaml#/components/parameters/Cursor'
@@ -357,8 +359,15 @@ paths:
       operationId: createFirewallRule
       summary: 방화벽 규칙 추가 (5.15)
       description: |
-        목적지는 입력과 상관없이 그 VM의 내부 IP로 강제한다. 규칙을 추가하면 VM 방화벽을 켠다.
+        목적지는 입력과 상관없이 그 VM의 내부 IP로 강제한다. 규칙을 추가하면 학생 규칙 검사를 켠다(`enabled: true`).
         VM당 20개까지다. 넘으면 422 `QUOTA_EXCEEDED`이고 `details.limit`에 한도, `details.used`에 쓰고 있는 개수를 준다.
+
+        기본 동작 (VM 방화벽은 VM을 만들 때부터 켜져 있고 끌 수 없다)
+
+        - 들어오는 연결은 기본으로 막는다. 포트포워딩(5.6~5.9)과 HTTPS 도메인(5.10~5.13)에 연결한 내부 포트는 자동으로 열린다. 이 자동 규칙은 목록(5.14)에 나오지 않고 한도 20개에 세지 않는다
+        - `accept`(기본값)는 그 밖의 포트나 출발지를 더 여는 규칙이다. `drop`·`reject`는 막는 규칙이고, 자동으로 열린 포트도 다시 막을 수 있다
+        - 나가는 연결은 기본으로 열려 있다. 단, GSMSV 안쪽 망으로 나가는 연결과 VM의 주소가 아닌 IP·MAC으로 꾸민 패킷은 학생 규칙과 상관없이 막힌다
+        - 규칙은 만든 순서(오래된 것 먼저)로 검사한다
 
         권한: 개인 본인 / 팀 팀장·DevOps
       requestBody:
@@ -404,7 +413,7 @@ paths:
       operationId: deleteFirewallRule
       summary: 방화벽 규칙 삭제 (5.16)
       description: |
-        규칙을 지워도 VM 방화벽은 켜진 채로 둔다.
+        규칙을 지워도 학생 규칙 검사는 켜진 채로 둔다. 지운 규칙이 열던 연결은 다시 기본 정책(들어오는 쪽 막음)을 따른다.
 
         권한: 개인 본인 / 팀 팀장·DevOps
       responses:
@@ -628,7 +637,9 @@ components:
       type: object
       required: [enabled, items, limits, next_cursor]
       properties:
-        enabled: { type: boolean }
+        enabled:
+          type: boolean
+          description: 학생 규칙을 검사하는지. 이 값과 상관없이 VM 방화벽(들어오는 쪽 기본 막음과 시스템 규칙)은 늘 켜져 있다
         items:
           type: array
           items:
