@@ -1,0 +1,276 @@
+openapi: 3.1.0
+info:
+  title: GSMSV v2 GitHub Webhook API
+  version: 0.1.0
+  description: |
+    GitHub App push webhook used to evaluate the one-touch deployment actor for an app.
+    This endpoint records a deployment decision only. It does not start a build, create an
+    approval request, or start a deployment.
+servers:
+  - url: https://{host}
+    variables:
+      host:
+        default: api.example.com
+tags:
+  - name: GitHub Webhook
+    description: GitHub App delivery endpoint
+paths:
+  /api/v2/webhooks/github:
+    post:
+      tags: [GitHub Webhook]
+      operationId: receiveGitHubPushWebhook
+      summary: GitHub push 배포 권한 판단
+      description: |
+        이 endpoint는 GitHub App의 `push` 이벤트를 판단한다. `X-Hub-Signature-256`을
+        원본 요청 본문 바이트와 설정된 webhook secret으로 HMAC-SHA256 검증하고,
+        상수 시간 비교가 성공한 뒤에만 본문을 해석한다. `X-GitHub-Delivery`는 UUID이며,
+        같은 delivery는 저장된 결과를 돌려주고 판단·알림을 중복 생성하지 않는다. delivery id와
+        결과는 연결된 앱이 존재하는 동안 보관한다. 처리하지 못해 delivery 기록을 남기지 못한
+        경우에는 5xx로 응답해 GitHub가 재전송할 수 있게 한다.
+
+        secret은 코드나 저장소에 두지 않고 `GITHUB_WEBHOOK_SECRET` 환경 설정으로 주입한다.
+        회전 중에는 `GITHUB_WEBHOOK_PREVIOUS_SECRET`에 직전 값을 설정해 새 값과 함께 검증한다.
+        GitHub webhook을 새 secret으로 바꾼 뒤 직전 secret 설정을 제거한다. secret, 서명,
+        원본 payload는 로그에 남기지 않는다.
+
+        OpenAPI는 header 값에 따라 request body schema를 조건부 적용할 수 없어 본문 schema는
+        일반 JSON object로 둔다. 서명 검증 뒤 서버는 `X-GitHub-Event`가 `push`일 때만 본문을
+        `GitHubPushPayload`로 검증하고, 필수 필드가 빠졌거나 형식이 맞지 않으면
+        `400 VALIDATION_FAILED`로 거절한다. 다른 이벤트는 push payload로 decode하지 않고
+        `ignored`로 기록한다.
+        push payload의 `repository.full_name`이 앱 서비스에 저장된 `repo`와 정확히 같지 않으면
+        배포 판단 없이 `ignored`로 기록한다. 대소문자 변환이나 별칭 비교는 하지 않는다.
+        같은 저장소가 여러 앱 서비스에 연결되어 있으면 일치하는 앱 자원 전체를 판단한다. 결과는
+        하나로 합쳐 `approval_required` 또는 `TeamNotApproved`가 하나라도 있으면
+        `linked_actor` / `approval_required`를 우선하고, 그렇지 않으면 허용 결과가 하나라도 있을 때
+        `linked_actor` / `deploy_allowed`로 기록한다. 모든 대상이 기존 권한 규칙에서 접근 불가
+        (`NotFound`)일 때만 `linked_actor` / `no_deploy`다. 대상 순서로 결과를 고르지 않는다.
+        현재 앱 서비스 모델에는 branch와 GitHub installation id가 저장되지 않으므로 branch 필터나
+        installation 권한 검증은 하지 않는다. `installation.id`는 push payload 형식 검증에만 쓰며,
+        실제 배포 실행 전에는 저장소 소유자와 연결을 다시 확인해야 한다. 태그 push와 branch 삭제는
+        `ignored`로 기록한다.
+
+        actor는 payload의 `sender.id`로 식별하고, 커밋 작성자나 `pusher` 문자열은 신원으로 쓰지 않는다.
+        `sender`가 없거나 `login`이 `ghost`이거나 사용자 번호가 GitHub 연결에 없으면
+        `unknown_actor` / `no_deploy` 결과를 기록하고 앱 소유자(개인 앱 소유자 또는 팀장·DevOps)에게
+        알림을 만든다. 이 경우 배포나 승인 요청을 만들지 않는다.
+
+        연결된 actor는 GitHub 사용자 번호로 GSMSV 사용자를 찾은 뒤 앱 자원에 기존 앱 수정 권한 규칙을
+        적용한다. 권한 허용은 `linked_actor` / `deploy_allowed`, 팀원이지만 앱 수정 권한이 없어 승인이
+        필요한 경우는 `linked_actor` / `approval_required`다. 연결된 사용자가 앱에 접근할 수 없어
+        기존 권한 규칙이 자원을 찾을 수 없음으로 판정하면 `linked_actor` / `no_deploy`다. 이 경우는
+        승인 요청이나 소유자 알림을 만들지 않는다. `unknown_actor`는 sender가 없거나 ghost이거나
+        GitHub 사용자 연결이 없는 경우에만 쓴다.
+        이는 권한 판단 결과일 뿐이며 이 endpoint는 승인 기록을 만들거나 실제 배포를 시작하지 않는다.
+        운영 배포·승인 저장소와 실행기는 별도 계약 및 구현 범위다.
+      security: []
+      parameters:
+        - name: X-GitHub-Event
+          in: header
+          required: true
+          schema:
+            type: string
+          description: GitHub 이벤트 이름. `push`는 push schema로 검증하며 그 외 이벤트는 본문 해석 없이 무시한다
+        - name: X-GitHub-Delivery
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: GitHub delivery 식별자. 처리 결과의 멱등 키로 사용한다
+        - name: X-Hub-Signature-256
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^sha256=[A-Fa-f0-9]{64}$'
+          description: 원본 요청 본문의 HMAC-SHA256 서명
+      requestBody:
+        required: true
+        description: |
+          OpenAPI는 header에 따른 조건부 body schema를 표현할 수 없어 이 schema는 일반 JSON
+          object로 둔다. 서버는 `X-GitHub-Event: push`일 때만 본문을 GitHubPushPayload로
+          엄격히 검증하고, 다른 이벤트는 본문을 push payload로 decode하지 않고 무시한다.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            examples:
+              push:
+                summary: push 이벤트는 GitHubPushPayload로 검증한다
+                value:
+                  after: '1111111111111111111111111111111111111111'
+                  before: '0000000000000000000000000000000000000000'
+                  created: false
+                  deleted: false
+                  forced: false
+                  ref: refs/heads/main
+                  repository:
+                    id: 123456
+                    full_name: example/project
+                  installation:
+                    id: 654321
+                  sender:
+                    id: 987654
+                    login: contributor
+              ignoredEvent:
+                summary: non-push event body is accepted without push decoding
+                value:
+                  action: opened
+      responses:
+        '200':
+          description: delivery의 배포 판단 결과. 중복 delivery에는 저장한 결과를 돌려준다
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GitHubWebhookResult'
+              examples:
+                unknownActor:
+                  value:
+                    delivery_id: 72d3162e-cc78-11e3-81ab-4c9367dc0958
+                    duplicate: false
+                    result: unknown_actor
+                    decision: no_deploy
+                linkedActor:
+                  value:
+                    delivery_id: 72d3162e-cc78-11e3-81ab-4c9367dc0958
+                    duplicate: false
+                    result: linked_actor
+                    decision: approval_required
+                linkedActorCannotAccessApp:
+                  value:
+                    delivery_id: 72d3162e-cc78-11e3-81ab-4c9367dc0958
+                    duplicate: false
+                    result: linked_actor
+                    decision: no_deploy
+                ignored:
+                  value:
+                    delivery_id: 72d3162e-cc78-11e3-81ab-4c9367dc0958
+                    duplicate: false
+                    result: ignored
+                    decision: no_deploy
+        '400':
+          description: 요청 헤더 또는 JSON payload 형식 오류 (`VALIDATION_FAILED`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '401':
+          description: 서명 누락 또는 검증 실패 (`GITHUB_WEBHOOK_SIGNATURE_INVALID`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '503':
+          description: webhook secret 설정이 없어 요청을 안전하게 확인할 수 없음 (`GITHUB_WEBHOOK_NOT_CONFIGURED`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '500':
+          description: delivery 결과를 영속화하지 못함. 같은 delivery id로 재전송될 수 있다
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+components:
+  schemas:
+    GitHubPushPayload:
+      type: object
+      required: [after, before, created, deleted, forced, ref, repository, installation]
+      properties:
+        after:
+          type: string
+        before:
+          type: string
+        created:
+          type: boolean
+        deleted:
+          type: boolean
+        forced:
+          type: boolean
+        ref:
+          type: string
+          example: refs/heads/main
+        repository:
+          type: object
+          required: [id, full_name]
+          properties:
+            id:
+              type: integer
+              format: int64
+              minimum: 1
+            full_name:
+              type: string
+        installation:
+          type: object
+          required: [id]
+          properties:
+            id:
+              type: integer
+              format: int64
+              minimum: 1
+        sender:
+          oneOf:
+            - type: 'null'
+            - type: object
+              properties:
+                id:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                login:
+                  type: string
+    GitHubWebhookResult:
+      description: result와 decision의 유효한 조합만 반환한다
+      oneOf:
+        - $ref: '#/components/schemas/GitHubWebhookUnknownActorResult'
+        - $ref: '#/components/schemas/GitHubWebhookLinkedActorResult'
+        - $ref: '#/components/schemas/GitHubWebhookIgnoredResult'
+    GitHubWebhookResultBase:
+      type: object
+      required: [delivery_id, duplicate]
+      properties:
+        delivery_id:
+          type: string
+          format: uuid
+        duplicate:
+          type: boolean
+    GitHubWebhookUnknownActorResult:
+      allOf:
+        - $ref: '#/components/schemas/GitHubWebhookResultBase'
+        - type: object
+          required: [result, decision]
+          properties:
+            result:
+              type: string
+              const: unknown_actor
+            decision:
+              type: string
+              const: no_deploy
+    GitHubWebhookLinkedActorResult:
+      description: 연결된 actor의 권한 판단. 일치 앱 전체를 판단해 approval_required를 우선하고, 모든 대상이 NotFound일 때만 no_deploy로 기록한다. 앱 접근 거부는 승인 요청이나 소유자 알림을 만들지 않는다
+      allOf:
+        - $ref: '#/components/schemas/GitHubWebhookResultBase'
+        - type: object
+          required: [result, decision]
+          properties:
+            result:
+              type: string
+              const: linked_actor
+            decision:
+              type: string
+              enum: [deploy_allowed, approval_required, no_deploy]
+    GitHubWebhookIgnoredResult:
+      allOf:
+        - $ref: '#/components/schemas/GitHubWebhookResultBase'
+        - type: object
+          required: [result, decision]
+          properties:
+            result:
+              type: string
+              const: ignored
+            decision:
+              type: string
+              const: no_deploy
