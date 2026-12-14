@@ -6,11 +6,11 @@ info:
     API 서버(Kotlin, GSMSV-Server-V2)가 실행 엔진(Go, GSMSV-Infra-V2)을 부르는 내부 API다. 브라우저는 이 API에 닿지 않는다.
 
     - 공통 규약의 원본은 [내부 API 공통 규약](../rules/internal-api-rules.md)이다. 이 파일과 규약이 다르면 규약이 맞다
-    - 이 파일에는 공통 부품(헤더·오류·작업)과 헬스 체크, 작업 조회, VM 만들기·지우기·실제 상태·전원·사양·스냅샷(13.1~13.5), 노드 조회(13.8, 11.15용), 네트워크 맞추기(13.6·13.7, VM 방화벽)만 있다. 다른 엔드포인트는 Go 구현 전에 기능마다 PR로 더한다 (계약 먼저)
+    - 이 파일에는 공통 부품(헤더·오류·작업)과 헬스 체크, 작업 조회, VM 만들기·지우기·실제 상태·전원·사양·스냅샷(13.1~13.5), 노드 조회(13.8, 11.15용), 네트워크 맞추기(13.6·13.7, VM 방화벽), VM 사용량(13.9), 원터치 배포의 빌드·서비스 실행(13.11)만 있다. 다른 엔드포인트는 Go 구현 전에 기능마다 PR로 더한다 (계약 먼저)
     - 서비스 사이 인증은 모든 요청에 걸린다. 방식과 자격증명은 이 저장소에 쓰지 않는다 ([Kotlin·Go 경계](../policies/kotlin-go-boundary.md) 6.5). 인증에 실패하면 401 `UNAUTHENTICATED`다
     - HTTP/1.1 + JSON이다. JSON 칸 이름은 snake_case, enum 값은 소문자다. 오류 `code`만 대문자다
     - 받는 쪽은 모르는 칸을 무시한다. 선택 칸은 `null`과 칸이 없는 것을 같은 뜻으로 받는다
-    - 자원은 자원 id(`vm-…`, `port-…`, `domain-…`, `fwrule-…`)로 가리킨다. GRN은 쓰지 않는다
+    - 자원은 자원 id(`vm-…`, `port-…`, `domain-…`, `fwrule-…`, `app-…`, `env-…`, `service-…`, `deployment-…`)로 가리킨다. GRN은 쓰지 않는다
     - 모든 예시 값은 가짜 값이다 (주소는 RFC 5737 대역, 도메인은 `example.com`)
 servers:
   - url: http://{host}
@@ -29,6 +29,10 @@ tags:
     description: 노드의 총량·실사용량·클론 대기 줄과 노드에 실제로 있는 VM 조회
   - name: Network
     description: VM 포트 집합, HTTPS 라우트, VM 방화벽 맞추기 (선언형)
+  - name: Build
+    description: 원터치 배포의 빌드. 빌드마다 만들고 버리는 VM에서 이미지를 만든다
+  - name: Service
+    description: 원터치 배포의 서비스(앱×환경 칸) 배포·교체·상태·로그·재시작·사용량·지우기와 환경·앱 지우기
 paths:
   /healthz:
     get:
@@ -942,6 +946,613 @@ paths:
           $ref: '#/components/responses/UpstreamUnavailable'
         '504':
           $ref: '#/components/responses/UpstreamTimeout'
+  /vms/{vm_id}/metrics:
+    parameters:
+      - $ref: '#/components/parameters/VmId'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Vm]
+      operationId: getVmMetrics
+      summary: VM 사용량 시계열 (13.9)
+      description: |
+        웹 4.8(VM 사용량 그래프)용이다. Proxmox가 VM마다 기록해 둔 평균값을 받아 칸 이름과 단위만 바꿔 준다. Infra는 따로 재거나 저장하지 않는다. 동기 조회라 `202`가 아니라 `200`으로 답한다.
+
+        - `period=hour`는 최근 1시간(점 간격 1분), `day`는 최근 24시간(점 간격 30분)이다. 점은 오래된 것부터(`at` 오름차순) 준다. 값은 그 구간의 평균이다
+        - 단위 바꾸기: Proxmox의 CPU 값은 vCPU 전체 대비 비율(0~1)이라 100을 곱해 `cpu_percent`로, 네트워크·디스크 값은 초당 바이트라 그대로 `_bps`로 준다. 비트가 아니다
+        - **`memory_mb`는 지금 항상 `null`이다.** Proxmox가 주는 메모리 값은 VM 안에서 실제로 쓰는 양이 아니라, VM의 메모리 풍선(balloon)이 꺼져 있거나 캐시가 클 때 호스트가 내준 양으로 보일 수 있다. 어떤 값을 쓸지는 웹 4.8 사용량 정의를 정할 때 함께 정하고, 정해지면 이 칸 설명을 고쳐 값을 채운다. 그 전에는 Server가 이 칸을 화면에 쓰지 않는다
+        - 측정값이 없는 구간(VM이 꺼져 있었다 등)은 그 칸이 `null`이다. 0으로 채우지 않는다
+        - Proxmox에 VM이 아직 없으면 오류가 아니라 빈 `points`다. VM 자체를 찾지 못하면 404 `RESOURCE_NOT_FOUND`다 (규약 2.1)
+        - 맡은 노드 중 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`이다
+      parameters:
+        - name: period
+          in: query
+          required: false
+          description: 조회 기간. 없으면 `hour`다. `hour`·`day`가 아니면 400 `INVALID_REQUEST`다
+          schema:
+            type: string
+            enum: [hour, day]
+            default: hour
+      responses:
+        '200':
+          description: VM 사용량 시계열
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VmMetrics'
+              example:
+                period: hour
+                points:
+                  - at: '2026-12-14T09:00:00Z'
+                    cpu_percent: 3.1
+                    memory_mb: null
+                    net_in_bps: 12000
+                    net_out_bps: 8000
+                    disk_read_bps: 0
+                    disk_write_bps: 4096
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /builds:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Build]
+      operationId: createBuild
+      summary: 빌드 시작 (13.11)
+      description: |
+        학생 코드를 컨테이너 이미지로 만든다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 빌드는 뒤에서 한다. 컨테이너 이미지를 그대로 쓰는 서비스는 빌드가 없으므로 이 요청을 보내지 않고 바로 서비스 배포(`deployService`)로 간다.
+
+        - **빌드의 id는 배포 기록의 id(`deployment-…`)다.** 빌드는 배포 기록 하나당 한 번이라서 새 id 종류를 만들지 않는다. 같은 배포 기록으로 다시 요청하면 멱등 키로 처음 작업을 돌려주고, 키가 다르면 409 `ALREADY_EXISTS`다
+        - 빌드는 **빌드마다 만들고 버리는 VM**에서 한다. 학생 코드를 실행하는 것으로 보고 학생 VM·서비스 묶음과 떨어뜨리기 위해서다. Infra가 템플릿에서 VM을 복제해 빌드하고, 끝나거나 실패하거나 취소되면 그 VM을 지운다. 빌드 VM은 사용자 VM과 다른 풀에 둔다
+        - 빌드 VM의 방화벽은 바깥으로 80·443 포트와 이미지 저장소만 연다. 사설 대역·학생 VM·서비스 묶음으로는 나가지 못한다. **비밀 변수는 빌드에 넘기지 않는다.** 이 요청에도 변수 칸이 없다
+        - 단계: `queued`(빌드 VM을 만들 순서를 기다린다) → `provisioning`(빌드 VM을 복제해 켠다) → `building`(소스를 받아 이미지를 만든다) → `pushing`(이미지 저장소에 올린다). 끝나면 빌드 VM을 지운다
+        - 소스 받기: `git`이면 Infra가 `repo`의 `ref`(커밋)를 받는다. 저장소에 `Dockerfile`이 있으면 그것으로, 없으면 자동 감지 빌더로 만든다. `archive`면 `url`에서 받아 `sha256`을 확인한 뒤 같은 방식으로 만든다. `access_token`과 `url`은 비밀값으로 다룬다. 로그·오류 본문·작업 상태 어디에도 넣지 않는다
+        - 시간 상한은 25분이다. 넘으면 작업이 `BUILD_TIMEOUT`으로 실패한다. 소유자당 동시 1개 같은 사용 규칙은 Server가 판단한다. Infra는 받은 요청을 줄에 세운다
+        - 접수 전에 동기로 하는 검사: 본문·id 형식, 멱등 키, `source`의 형식(`archive.url`은 `https`만), 같은 `deployment_id`로 끝나지 않은 작업이 있는지(있으면 409 `INVALID_STATE`)
+        - 작업 실패 code: `SOURCE_FETCH_FAILED`(소스를 받지 못했거나 `sha256`이 다르다), `BUILD_FAILED`(빌드가 오류로 끝났다. 이유는 빌드 로그에 있다), `BUILD_TIMEOUT`, `NODE_CAPACITY`(빌드 VM을 만들 자리가 없다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 성공하면 `GET /builds/{deployment_id}`의 `image`로 만든 이미지를 받는다. Infra가 다시 뜨면 빌드 기록이 사라지므로 Server는 작업이 `succeeded`가 되면 **바로** `image`를 읽어 DB에 저장한다 (규약 4.2). 이미지 자체는 이미지 저장소에 남는다
+        - 실패하거나 취소되면 빌드 VM을 먼저 지운다. 지우기까지 실패하면 `error.details.cleanup`이 `failed`다
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BuildRequest'
+            example:
+              deployment_id: deployment-8q4n6c3v
+              app_id: app-k3m9x2p7q4ta
+              source:
+                type: git
+                repo: example-org/example-repo
+                ref: 0123456789abcdef0123456789abcdef01234567
+                subdir: web
+                access_token: null
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)와 빌드 상태 조회로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-4n7c2x9m5q8t
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /builds/{deployment_id}:
+    parameters:
+      - $ref: '#/components/parameters/DeploymentId'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Build]
+      operationId: getBuild
+      summary: 빌드 상태와 결과 이미지 (13.11)
+      description: |
+        빌드가 어디까지 됐는지와, 성공했다면 만든 이미지를 준다. Infra 메모리만 읽는다. 끝난 빌드는 끝난 뒤 1시간 이상 남기고, Infra가 다시 뜨면 사라진다. 없으면 404 `RESOURCE_NOT_FOUND`다.
+        404를 받은 Server는 그 배포를 실패로 보고 새 배포 기록으로 다시 빌드한다 (이미지는 이미지 저장소에 남아 있어도 이 기록 없이는 어떤 이미지인지 알 수 없다).
+      responses:
+        '200':
+          description: 빌드 상태
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BuildState'
+              examples:
+                succeeded:
+                  value:
+                    deployment_id: deployment-8q4n6c3v
+                    status: succeeded
+                    stage: pushing
+                    builder: dockerfile
+                    image: registry.example.com/app-k3m9x2p7q4ta/service-6t2p8w4z:deployment-8q4n6c3v
+                    started_at: '2026-12-14T09:00:05Z'
+                    finished_at: '2026-12-14T09:03:40Z'
+                running:
+                  value:
+                    deployment_id: deployment-8q4n6c3v
+                    status: running
+                    stage: building
+                    builder: null
+                    image: null
+                    started_at: '2026-12-14T09:00:05Z'
+                    finished_at: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /builds/{deployment_id}/logs:
+    parameters:
+      - $ref: '#/components/parameters/DeploymentId'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Build]
+      operationId: getBuildLogs
+      summary: 빌드 로그 (13.11)
+      description: |
+        빌드가 낸 출력을 줄 단위로 준다. `cursor`를 받아 이어 읽는다. 빌드 중에도 읽을 수 있고, 끝난 빌드는 처음부터 끝까지 읽을 수 있다. 빌드 VM이 지워진 뒤에도 읽을 수 있도록 Infra는 빌드가 끝나기 전에 로그를 메모리로 옮긴다. 빌드 기록과 같은 기간(끝난 뒤 1시간 이상)만 남고, 오래 보관하는 것은 Server가 `complete`가 `true`일 때 받아서 배포 기록에 저장한다.
+        빌드는 비밀 변수를 받지 않으므로 로그에 가릴 값이 없다. 로그의 한 줄은 최대 4 KiB이고, 넘으면 `…`로 자른다.
+      parameters:
+        - $ref: '#/components/parameters/LogCursor'
+        - $ref: '#/components/parameters/LogLimit'
+      responses:
+        '200':
+          description: 로그 줄
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogPage'
+              example:
+                lines:
+                  - at: '2026-12-14T09:01:12Z'
+                    text: 'Step 1/5 : FROM node:22-alpine'
+                  - at: '2026-12-14T09:01:15Z'
+                    text: 'Step 2/5 : COPY . .'
+                next_cursor: c-20
+                complete: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /apps/{app_id}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/RequestId'
+    delete:
+      tags: [Service]
+      operationId: deleteApp
+      summary: 앱의 인프라 자원 모두 지우기 (13.11)
+      description: |
+        앱이 쓰던 환경을 모두 지우고, 앱의 이미지와 빌드 캐시도 정리한다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 삭제는 뒤에서 한다. 앱을 지우는 흐름은 Server가 이끌고(25번 9장), Infra는 인프라 쪽만 지운다.
+
+        - 지우는 대상: 이 앱의 모든 환경의 namespace(그 안의 컨테이너·Secret·NetworkPolicy를 포함), 이미지 저장소의 이 앱 이미지, 이 앱의 빌드 캐시
+        - **이미 없는 것은 오류가 아니다.** 앱의 자원이 하나도 없어도 `202`를 주고 작업은 바로 성공한다. 같은 요청을 다시 보내도 결과가 같다
+        - 이 앱의 공개 주소 라우트는 여기서 지우지 않는다. Server가 활성 라우트 목록(13.7)에서 빼면 Infra가 회수한다
+        - 작업 `type`은 `app.delete`, `resource_id`는 `app_id`다. 단계는 `queued` → `running`이다
+        - 작업 실패 code: `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`. 일부만 지워졌으면 `error.details.cleanup`이 `failed`고 같은 요청을 다시 보내면 나머지를 지운다
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-2m8q5w3x7k4n
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /apps/{app_id}/envs/{env_id}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/EnvId'
+      - $ref: '#/components/parameters/RequestId'
+    delete:
+      tags: [Service]
+      operationId: deleteEnvironment
+      summary: 환경 지우기 (13.11)
+      description: |
+        앱×환경 하나의 namespace를 통째로 지운다. 그 안의 모든 서비스(칸)·Secret·NetworkPolicy·ResourceQuota가 함께 사라진다. PR 미리보기 환경을 닫을 때와 환경을 지울 때 쓴다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 삭제는 뒤에서 한다.
+
+        - **이미 없는 것은 오류가 아니다.** namespace가 없어도 `202`를 주고 작업은 바로 성공한다. 같은 요청을 다시 보내도 결과가 같다
+        - 작업 `type`은 `env.delete`, `resource_id`는 `env_id`다. 단계는 `queued` → `running`이다
+        - 작업 실패 code: `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-6x2n9c4w8q5m
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /apps/{app_id}/envs/{env_id}/services/{service_id}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/EnvId'
+      - $ref: '#/components/parameters/ServiceId'
+      - $ref: '#/components/parameters/RequestId'
+    put:
+      tags: [Service]
+      operationId: deployService
+      summary: 서비스 배포·교체 (13.11)
+      description: |
+        칸(서비스×환경) 하나를 받은 모양대로 맞춘다. 처음이면 만들고, 있으면 새 이미지·설정으로 **교체**한다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 배포는 뒤에서 한다. 콘솔 배포·재배포·되돌리기·환경변수 저장 뒤 재시작이 모두 이 요청이다. **재배포와 되돌리기는 다른 이미지를 담아 이 요청을 다시 보내는 것**이다 (되돌리기는 이미지만 되돌리고 변수는 지금 값을 쓴다, 25번 4장).
+
+        - **namespace**: 앱×환경마다 하나이고 이름은 `{app_id}-{env_id}`다. 첫 배포에서 없으면 Infra가 namespace와 함께 ResourceQuota(앱 합계 메모리 한도)·LimitRange(칸의 기본값 메모리 512 MiB, 최대 1 GiB, CPU 최대 1 vCPU)·기본 거부 NetworkPolicy를 만든다. ResourceQuota가 있으면 한도 값이 없는 Pod가 거절되므로 LimitRange가 함께 있어야 한다 (시험으로 확인했다). ResourceQuota의 Pod 수 한도는 교체하는 동안 일시적으로 늘어나는 Pod 몫의 여유를 둔다. 한도가 딱 맞으면 교체가 멈춘다. NetworkPolicy는 같은 namespace 안의 연결만 허용하고, 바깥으로는 80·443 포트와 클러스터 DNS(53)만 연다. 기본 거부 상태에서는 DNS도 막혀 이름을 찾지 못하므로 DNS 허용이 함께 있어야 한다. 학생 VM·사설 대역·다른 앱으로는 나가지 못한다
+        - **내부 주소**: 같은 namespace 안에서 서비스 id(`service-…`)가 Service 이름이다. 그래서 환경마다 같은 id의 내부 주소가 그 환경의 서비스를 가리킨다
+        - **비밀값**: `env`의 모든 변수를 한 Secret에 넣고 컨테이너에는 환경변수로 준다. **Infra는 변수의 원본을 저장하지 않는다.** 배포마다 Server가 전체를 다시 보낸다. 변수 값은 로그·오류 본문·작업 상태 어디에도 넣지 않는다. Infra가 다시 떠도 Secret은 Kubernetes에 남아 있으므로 같은 요청을 다시 받기 전까지 컨테이너는 그대로 돈다
+        - **교체 방식**: 새 배포는 `health_check_path`(없으면 포트에 연결되는지)가 2xx를 줄 때까지 **옛 배포를 그대로 유지**한다. 최대 300초 기다린다. 못 넘기면 작업이 `HEALTH_CHECK_FAILED`로 실패하고 옛 배포가 계속 돈다. 복제는 1개다
+        - **배포 전 명령**: `pre_deploy`가 있으면 새 이미지로 한 번 돌려 성공(종료 코드 0)해야 교체한다. 실패하면 `PRE_DEPLOY_FAILED`이고 옛 배포가 그대로다. 시간 상한 안에 끝나지 않아도 같다
+        - 단계: `queued` → `preparing`(namespace·정책·Secret을 맞춘다) → `rolling_out`(새 배포를 올리고 상태 확인을 기다린다)
+        - **같은 요청을 다시 보내도 결과가 같다.** 이미지·설정·변수가 같으면 재시작하지 않는다 (재시작은 `restartService`로만 한다)
+        - 접수 전에 동기로 하는 검사: 본문·id 형식, 멱등 키, 이 서비스를 대상으로 끝나지 않은 작업이 있는지(있으면 409 `INVALID_STATE`)
+        - 작업 실패 code: `PRE_DEPLOY_FAILED`, `HEALTH_CHECK_FAILED`, `QUOTA_EXCEEDED`(앱 합계 한도나 칸 최대치를 넘었다), `NODE_CAPACITY`(Kubernetes에 자리가 없다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 작업 `type`은 `service.deploy`, `resource_id`는 `service_id`다. 작업 기록을 잃었으면(규약 4.2) Server는 `GET`으로 실제 상태를 읽어 `image`가 보낸 값과 같은지 본다. 같으면 마친 것이고, 다르면 같은 요청을 다시 보낸다
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceDeployRequest'
+            example:
+              image: registry.example.com/app-k3m9x2p7q4ta/service-6t2p8w4z:deployment-8q4n6c3v
+              kind: web
+              port: 3000
+              command: null
+              health_check_path: /healthz
+              vcpu: 0.5
+              memory_mb: 512
+              env:
+                - name: NODE_ENV
+                  value: production
+                  secret: false
+                - name: DATABASE_PASSWORD
+                  value: example-not-a-real-secret
+                  secret: true
+              pre_deploy:
+                command: [npm, run, migrate]
+                timeout_sec: 600
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-7k3m9q2w5x8n
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+    get:
+      tags: [Service]
+      operationId: getService
+      summary: 서비스(칸) 실제 상태 (13.11)
+      description: |
+        칸이 지금 어떻게 돌고 있는지를 Kubernetes에서 읽어 준다. 웹의 칸 상태(`unknown`을 대신할 값)와 작업 기록을 잃었을 때의 복구에 쓴다. 동기 조회다.
+
+        | `phase` | 뜻 |
+        |---|---|
+        | `rolling_out` | 새 배포를 올리는 중이다 (옛 배포가 아직 일을 받고 있을 수 있다) |
+        | `running` | 모든 복제가 준비됐다 |
+        | `pending` | 자리가 없어 아직 올라가지 못했다 |
+        | `crash_loop` | 시작하다 계속 멈춘다. 재시작은 최대 10회까지 시도한다 (25번 4장) |
+
+        - namespace나 서비스가 없으면 404 `RESOURCE_NOT_FOUND`다
+        - `image`는 지금 돌고 있는 이미지다. 새 배포가 상태 확인을 못 넘겼으면 옛 이미지가 그대로 나온다
+        - 맡은 클러스터에 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`이다 (없다고 답하지 않는다)
+      responses:
+        '200':
+          description: 칸의 실제 상태
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceState'
+              example:
+                service_id: service-6t2p8w4z
+                env_id: env-2k9m5x7q
+                image: registry.example.com/app-k3m9x2p7q4ta/service-6t2p8w4z:deployment-8q4n6c3v
+                phase: running
+                ready: true
+                restarts: 0
+                started_at: '2026-12-14T09:04:10Z'
+                observed_at: '2026-12-14T09:10:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+    delete:
+      tags: [Service]
+      operationId: deleteService
+      summary: 서비스(칸) 지우기 (13.11)
+      description: |
+        칸의 컨테이너·Service·Secret을 지운다. 환경의 namespace와 다른 서비스는 그대로 둔다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 삭제는 뒤에서 한다.
+
+        - **이미 없는 것은 오류가 아니다.** 같은 요청을 다시 보내도 결과가 같다
+        - 작업 `type`은 `service.delete`, `resource_id`는 `service_id`다. 단계는 `queued` → `running`이다
+        - 작업 실패 code: `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-3w9x4n7q2m6k
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /apps/{app_id}/envs/{env_id}/services/{service_id}/restart:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/EnvId'
+      - $ref: '#/components/parameters/ServiceId'
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Service]
+      operationId: restartService
+      summary: 서비스 재시작 (13.11)
+      description: |
+        이미지와 설정은 그대로 두고 컨테이너만 다시 띄운다 (웹 8.20). 교체와 같은 방식이라 새 컨테이너가 상태 확인을 넘길 때까지 옛 컨테이너를 유지한다. 요청을 받으면 바로 `202`로 작업을 주고, 실제 재시작은 뒤에서 한다.
+
+        - 작업 `type`은 `service.restart`, `resource_id`는 `service_id`다. 단계는 `queued` → `rolling_out`이다
+        - 작업 실패 code: `HEALTH_CHECK_FAILED`(옛 컨테이너가 계속 돈다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
+        - 접수 전에 동기로 하는 검사: 서비스가 있는지(없으면 404 `RESOURCE_NOT_FOUND`), 이 서비스를 대상으로 끝나지 않은 작업이 있는지(있으면 409 `INVALID_STATE`)
+        - 환경변수를 바꾼 뒤의 자동 재시작은 이 요청이 아니라 `deployService`로 새 변수를 보내는 것이다
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: 작업을 받았다. 결과는 작업 상태 조회(13.10)로 확인한다
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                job_id: job-5q8m2x7n4w9k
+                status: queued
+                queue_position: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+        '504':
+          $ref: '#/components/responses/UpstreamTimeout'
+  /apps/{app_id}/envs/{env_id}/services/{service_id}/logs:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/EnvId'
+      - $ref: '#/components/parameters/ServiceId'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Service]
+      operationId: getServiceLogs
+      summary: 서비스 실행 로그 (13.11)
+      description: |
+        컨테이너가 낸 출력을 줄 단위로 준다 (웹 8.30). `cursor`가 없으면 가장 최근 `limit`줄을, 있으면 그 뒤를 준다.
+
+        - 보관 한도(칸마다 3일 또는 50 MiB)는 **Infra가 지금 지키지 않는다.** 1차는 Kubernetes 노드가 보관하는 만큼만 준다. 한도를 지키려면 로그를 따로 모아 저장하는 곳이 필요하고, 그것은 이 명세의 범위 밖이다. 그래서 노드가 오래된 로그를 지웠거나 컨테이너가 교체된 뒤에는 앞부분이 없을 수 있다
+        - 여러 복제나 재시작 사이의 순서는 줄의 `at`을 기준으로 한다
+        - 서비스가 없으면 404 `RESOURCE_NOT_FOUND`다
+      parameters:
+        - $ref: '#/components/parameters/LogCursor'
+        - $ref: '#/components/parameters/LogLimit'
+      responses:
+        '200':
+          description: 로그 줄
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogPage'
+              example:
+                lines:
+                  - at: '2026-12-14T09:10:01Z'
+                    text: 'server listening on 3000'
+                next_cursor: c-318
+                complete: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+  /apps/{app_id}/envs/{env_id}/services/{service_id}/metrics:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/EnvId'
+      - $ref: '#/components/parameters/ServiceId'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Service]
+      operationId: getServiceMetrics
+      summary: 서비스 사용량 시계열 (13.11)
+      description: |
+        칸의 CPU·메모리 사용량 그래프 값이다 (웹 8.30). VM 사용량(13.9)과 같은 `period`와 `points` 모양이다.
+
+        - Kubernetes의 순간 사용량(metrics-server)을 **Infra가 60초마다 읽어 메모리에 쌓는다.** 과거 값을 따로 저장하는 곳이 없기 때문이다. 그래서 **Infra가 다시 뜨면 그래프가 비어서 다시 시작한다.** `hour`는 60초 평균 최대 60점, `day`는 30분 평균 최대 48점이다
+        - `cpu_percent`는 칸에 준 vCPU 한도 대비 사용률(%)이다. `memory_mb`는 컨테이너가 쓰는 메모리(작업 집합, MiB)다. 이 값은 컨테이너 안의 실제 사용량이라 VM 메모리(13.9)와 같은 문제가 없다
+        - **네트워크·디스크 칸(`net_*`, `disk_*`)은 지금 항상 `null`이다.** metrics-server가 주지 않는 값이다
+        - 측정값이 없는 구간은 그 칸이 `null`이다. 서비스가 없으면 404 `RESOURCE_NOT_FOUND`다
+      parameters:
+        - name: period
+          in: query
+          required: false
+          description: 조회 기간. 없으면 `hour`다. `hour`·`day`가 아니면 400 `INVALID_REQUEST`다
+          schema:
+            type: string
+            enum: [hour, day]
+            default: hour
+      responses:
+        '200':
+          description: 서비스 사용량 시계열
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VmMetrics'
+              example:
+                period: hour
+                points:
+                  - at: '2026-12-14T09:10:00Z'
+                    cpu_percent: 12.5
+                    memory_mb: 214
+                    net_in_bps: null
+                    net_out_bps: null
+                    disk_read_bps: null
+                    disk_write_bps: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
 components:
   headers:
     RequestId:
@@ -966,7 +1577,7 @@ components:
       in: header
       required: true
       description: |
-        명령형 작업 요청(VM 만들기·지우기·전원·사양·스냅샷)에 필수다. Server는 그 작업의 operation id(`op-…`)를 싣는다.
+        명령형 작업 요청(VM 만들기·지우기·전원·사양·스냅샷, 빌드 시작·서비스 배포·재시작·지우기·환경 지우기·앱 지우기)에 필수다. Server는 그 작업의 operation id(`op-…`)를 싣는다.
         같은 키로 다시 오면 Infra는 새로 실행하지 않고 처음 작업을 202로 다시 준다. 같은 키에 본문이 다르면 422 `IDEMPOTENCY_KEY_REUSED`다
       schema:
         type: string
@@ -1009,6 +1620,57 @@ components:
         type: string
         pattern: '^snap-[0-9a-hjkmnp-tv-z]{8}$'
       example: snap-7qz3m8k2
+    AppId:
+      name: app_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^app-[0-9a-hjkmnp-tv-z]{12}$'
+      example: app-k3m9x2p7q4ta
+    EnvId:
+      name: env_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^env-[0-9a-hjkmnp-tv-z]{8}$'
+      example: env-2k9m5x7q
+    ServiceId:
+      name: service_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^service-[0-9a-hjkmnp-tv-z]{8}$'
+      example: service-6t2p8w4z
+    DeploymentId:
+      name: deployment_id
+      in: path
+      required: true
+      description: 배포 기록 id. 빌드의 id이기도 하다 (빌드는 배포 기록 하나당 한 번)
+      schema:
+        type: string
+        pattern: '^deployment-[0-9a-hjkmnp-tv-z]{8}$'
+      example: deployment-8q4n6c3v
+    LogCursor:
+      name: cursor
+      in: query
+      required: false
+      description: 앞선 응답의 `next_cursor`를 그대로 싣는다. Server는 해석하지 않는다. 없으면 빌드 로그는 처음부터, 실행 로그는 가장 최근 `limit`줄부터 준다
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{1,64}$'
+    LogLimit:
+      name: limit
+      in: query
+      required: false
+      description: 한 번에 받을 최대 줄 수. 없으면 500이다. 범위 밖이면 400 `INVALID_REQUEST`다
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 2000
+        default: 500
   schemas:
     InternalError:
       type: object
@@ -1050,7 +1712,7 @@ components:
           pattern: '^[A-Za-z0-9_-]{1,64}$'
         type:
           type: string
-          description: 작업 종류. Server operation의 `type`과 같은 이름을 쓴다 (예 `vm.create`, `vm.delete`, `vm.power`, `vm.resize`, `snap.create`, `snap.delete`, `snap.restore`)
+          description: 작업 종류. Server operation의 `type`과 같은 이름을 쓴다 (예 `vm.create`, `vm.delete`, `vm.power`, `vm.resize`, `snap.create`, `snap.delete`, `snap.restore`, `build.run`, `service.deploy`, `service.restart`, `service.delete`, `env.delete`, `app.delete`)
         resource_id:
           type: string
           description: 작업 대상 자원 id
@@ -1058,7 +1720,7 @@ components:
           $ref: '#/components/schemas/JobStatus'
         stage:
           type: string
-          description: 지금 단계. VM 만들기는 `queued` → `cloning` → `configuring` → `booting` → `networking`. 그 밖의 작업은 `queued` → `running`. 끝난 작업은 마지막 단계를 그대로 둔다
+          description: 지금 단계. VM 만들기는 `queued` → `cloning` → `configuring` → `booting` → `networking`. 빌드(`build.run`)는 `queued` → `provisioning` → `building` → `pushing`. 서비스 배포·재시작(`service.deploy`·`service.restart`)은 `queued` → `preparing` → `rolling_out`(재시작은 `preparing`이 없다). 그 밖의 작업은 `queued` → `running`. 끝난 작업은 마지막 단계를 그대로 둔다
         queue_position:
           type: integer
           minimum: 0
@@ -1522,6 +2184,281 @@ components:
         applied:
           type: boolean
           description: 200이면 항상 `true`
+    VmMetrics:
+      type: object
+      required: [period, points]
+      description: 사용량 시계열 (VM 13.9와 서비스 13.11이 같은 모양). 웹 4.8의 `VmMetrics`와 같은 칸 이름이라 Server는 값을 그대로 넘긴다
+      properties:
+        period:
+          type: string
+          enum: [hour, day]
+          description: 요청한 조회 기간
+        points:
+          type: array
+          description: 오래된 것부터. 기록이 없으면 빈 배열이다
+          items:
+            $ref: '#/components/schemas/MetricPoint'
+    MetricPoint:
+      type: object
+      description: |
+        한 구간의 평균값. 측정값이 없는 구간(VM이 꺼져 있었다 등)은 그 칸이 `null`이다.
+        `_bps` 칸은 **초당 바이트**(B/s)다. 비트가 아니다
+      required: [at, cpu_percent, memory_mb, net_in_bps, net_out_bps, disk_read_bps, disk_write_bps]
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: 그 구간의 시각 (UTC)
+        cpu_percent:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+          description: 준 vCPU 전체(서비스는 vCPU 한도) 대비 사용률(%)
+        memory_mb:
+          type: [number, 'null']
+          minimum: 0
+          description: 쓰는 메모리 (MiB). VM(13.9)은 정의가 정해지기 전이라 항상 `null`이다
+        net_in_bps:
+          type: [number, 'null']
+          minimum: 0
+          description: 받은 네트워크 트래픽 (B/s)
+        net_out_bps:
+          type: [number, 'null']
+          minimum: 0
+          description: 보낸 네트워크 트래픽 (B/s)
+        disk_read_bps:
+          type: [number, 'null']
+          minimum: 0
+          description: 디스크 읽기 (B/s)
+        disk_write_bps:
+          type: [number, 'null']
+          minimum: 0
+          description: 디스크 쓰기 (B/s)
+    BuildRequest:
+      type: object
+      required: [deployment_id, app_id, source]
+      properties:
+        deployment_id:
+          type: string
+          pattern: '^deployment-[0-9a-hjkmnp-tv-z]{8}$'
+          description: 빌드의 id. 배포 기록의 id와 같다
+        app_id:
+          type: string
+          pattern: '^app-[0-9a-hjkmnp-tv-z]{12}$'
+          description: 이 앱의 빌드 캐시와 이미지 이름에 쓴다
+        source:
+          $ref: '#/components/schemas/BuildSource'
+    BuildSource:
+      description: 소스를 어디서 받는지. 컨테이너 이미지를 그대로 쓰는 서비스는 빌드하지 않으므로 여기에 없다
+      oneOf:
+        - $ref: '#/components/schemas/BuildSourceGit'
+        - $ref: '#/components/schemas/BuildSourceArchive'
+      discriminator:
+        propertyName: type
+        mapping:
+          git: '#/components/schemas/BuildSourceGit'
+          archive: '#/components/schemas/BuildSourceArchive'
+    BuildSourceGit:
+      type: object
+      required: [type, repo, ref]
+      properties:
+        type:
+          type: string
+          enum: [git]
+        repo:
+          type: string
+          pattern: '^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$'
+          description: 'GitHub 저장소 `소유자/이름`. GitHub 말고 다른 Git은 받지 않는다 (25번 4장)'
+        ref:
+          type: string
+          pattern: '^[0-9a-f]{40}$'
+          description: 받을 커밋. 브랜치 이름이 아니라 커밋 해시다. 빌드 도중 브랜치가 움직여도 같은 코드를 빌드하기 위해서다
+        subdir:
+          type: [string, 'null']
+          maxLength: 255
+          description: 모노레포의 폴더. 없으면 저장소 맨 위다. `..`이나 `/`로 시작하는 값은 400 `INVALID_REQUEST`다
+        access_token:
+          type: [string, 'null']
+          description: 비공개 저장소를 받을 때 쓰는 짧게 사는 접근 토큰. 비밀값이라 로그·오류·작업 상태에 넣지 않고, 저장하지 않는다
+    BuildSourceArchive:
+      type: object
+      required: [type, url, sha256]
+      properties:
+        type:
+          type: string
+          enum: [archive]
+        url:
+          type: string
+          format: uri
+          pattern: '^https://'
+          description: 올린 압축 파일(최대 100 MiB)을 내려받을 짧게 사는 주소. 비밀값으로 다룬다
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 받은 파일의 해시. 다르면 작업이 `SOURCE_FETCH_FAILED`로 실패한다
+    BuildState:
+      type: object
+      required: [deployment_id, status, stage, builder, image, started_at, finished_at]
+      properties:
+        deployment_id:
+          type: string
+          pattern: '^deployment-[0-9a-hjkmnp-tv-z]{8}$'
+        status:
+          $ref: '#/components/schemas/JobStatus'
+        stage:
+          type: string
+          description: 지금 단계. `queued` → `provisioning` → `building` → `pushing`. 끝나도 마지막 단계를 그대로 둔다
+        builder:
+          type: [string, 'null']
+          enum: [dockerfile, auto, null]
+          description: 어떤 방식으로 만들었는지. 빌드를 시작하기 전에는 `null`이다
+        image:
+          type: [string, 'null']
+          maxLength: 255
+          description: 만든 이미지(저장소 주소 포함). `succeeded`일 때만 값이 있다
+        started_at:
+          type: [string, 'null']
+          format: date-time
+        finished_at:
+          type: [string, 'null']
+          format: date-time
+    LogPage:
+      type: object
+      required: [lines, next_cursor, complete]
+      properties:
+        lines:
+          type: array
+          description: 오래된 것부터
+          items:
+            $ref: '#/components/schemas/LogLine'
+        next_cursor:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+          description: 다음에 이어 읽을 때 `cursor`에 싣는 값. 새 줄이 없어도 항상 있다
+        complete:
+          type: boolean
+          description: 더 이어질 줄이 없는지. 빌드 로그는 빌드가 끝났고 끝까지 줬을 때만 `true`다. 실행 로그는 항상 `false`다
+    LogLine:
+      type: object
+      required: [at, text]
+      properties:
+        at:
+          type: string
+          format: date-time
+        text:
+          type: string
+          maxLength: 4096
+          description: 한 줄. 줄바꿈은 없다
+    ServiceDeployRequest:
+      type: object
+      required: [image, kind, vcpu, memory_mb, env]
+      properties:
+        image:
+          type: string
+          maxLength: 255
+          description: 실행할 이미지. 빌드(13.11)가 준 값이거나 사용자가 고른 컨테이너 이미지다
+        kind:
+          type: string
+          enum: [web, worker]
+          description: 웹은 `port`로 요청을 받는다. 워커는 공개 주소 없이 계속 돈다
+        port:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 65535
+          description: '`kind`가 `web`이면 필수다. 없으면 400 `INVALID_REQUEST`다'
+        command:
+          type: [array, 'null']
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 1024
+          description: 시작 명령. 셸을 거치지 않고 그대로 실행한다. `null`이면 이미지의 기본 명령이다
+        health_check_path:
+          type: [string, 'null']
+          pattern: '^/'
+          maxLength: 255
+          description: 상태 확인 경로(웹만). 2xx를 주면 준비된 것이다. `null`이면 `port`에 연결되는지만 본다
+        vcpu:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+          description: 칸의 CPU 한도(vCPU). 칸 최대치 1을 넘으면 400 `INVALID_REQUEST`다
+        memory_mb:
+          type: integer
+          minimum: 64
+          maximum: 1024
+          description: 칸의 메모리 한도 (MiB). 최대치 1 GiB를 넘으면 400 `INVALID_REQUEST`다
+        env:
+          type: array
+          maxItems: 100
+          description: 환경변수 **전체**. 배포마다 Server가 다시 보낸다. 이 목록에 없는 변수는 지워진다
+          items:
+            $ref: '#/components/schemas/ServiceEnvVar'
+        pre_deploy:
+          oneOf:
+            - $ref: '#/components/schemas/PreDeploy'
+            - type: 'null'
+          description: 교체 전에 한 번 돌릴 명령. 없으면 건너뛴다
+    ServiceEnvVar:
+      type: object
+      required: [name, value, secret]
+      properties:
+        name:
+          type: string
+          pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'
+        value:
+          type: string
+          maxLength: 32768
+        secret:
+          type: boolean
+          description: '`true`면 사용자에게 값을 다시 보여 주지 않는 변수다. Infra는 `secret` 여부와 상관없이 모두 Secret에 넣고, 어느 값도 로그·오류·작업 상태에 쓰지 않는다'
+    PreDeploy:
+      type: object
+      required: [command, timeout_sec]
+      properties:
+        command:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: string
+            maxLength: 1024
+        timeout_sec:
+          type: integer
+          minimum: 1
+          maximum: 1800
+          description: 시간 상한(초). 기본 600, 최대 1800이다 (25번 6장). 넘으면 `PRE_DEPLOY_FAILED`다
+    ServiceState:
+      type: object
+      required: [service_id, env_id, image, phase, ready, restarts, started_at, observed_at]
+      properties:
+        service_id:
+          type: string
+          pattern: '^service-[0-9a-hjkmnp-tv-z]{8}$'
+        env_id:
+          type: string
+          pattern: '^env-[0-9a-hjkmnp-tv-z]{8}$'
+        image:
+          type: string
+          description: 지금 돌고 있는 이미지
+        phase:
+          type: string
+          enum: [rolling_out, running, pending, crash_loop]
+        ready:
+          type: boolean
+          description: 모든 복제가 상태 확인을 넘겨 일을 받고 있는지
+        restarts:
+          type: integer
+          minimum: 0
+          description: 지금 컨테이너가 다시 시작된 횟수
+        started_at:
+          type: [string, 'null']
+          format: date-time
+          description: 지금 컨테이너가 시작된 시각. 아직 올라가지 못했으면 `null`이다
+        observed_at:
+          type: string
+          format: date-time
+          description: 이 값을 Kubernetes에서 받은 시각
   responses:
     BadRequest:
       description: |

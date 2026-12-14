@@ -70,7 +70,7 @@ grn:{소유자 id}:app-…                 ← 23번 서비스 자원 (소유자
 ### 빌드
 
 - 자동 감지 빌더가 기본이고, `Dockerfile`이 있으면 `Dockerfile`을 쓴다
-- **빌드도 학생 코드 실행으로 보고** 학생 코드를 돌리는 노드 묶음에서 격리한다. 빌드 중 바깥 통신은 웹 포트만 열고, 비밀 변수는 빌드에 넘기지 않는다
+- **빌드도 학생 코드 실행으로 보고** 빌드마다 만들고 버리는 VM에서 한다. 빌드 VM은 학생 VM·서비스 묶음과 떨어진 풀에 두고, 끝나거나 25분이 지나면 지운다. 빌드 중 바깥 통신은 웹 포트(80·443)와 이미지 저장소만 열고, 비밀 변수는 빌드에 넘기지 않는다
 - 1회 25분, 소유자당 동시 1개, 빌드 캐시는 앱마다 따로 둔다
 
 ### 실행
@@ -154,4 +154,4 @@ grn:{소유자 id}:app-…                 ← 23번 서비스 자원 (소유자
 | 항목 | 정하는 사람 |
 |---|---|
 | 앱 API의 나머지 상태 이름과 배포 API 구조 | 백엔드·프론트엔드 담당. 앱 API의 이번 범위는 [OpenAPI](../openapi/app.yaml), 서비스 API는 [App Service API](../openapi/app-service.yaml), 환경 목록·상세·수정은 [App Environment API](../openapi/app-environment.yaml), 칸 상세·설정 수정은 [App Cell API](../openapi/app-cell.yaml), 칸 변수 넣기·바꾸기·지우기는 [App Variable API](../openapi/app-variable.yaml), 압축 파일 올려 배포·콘솔에서 배포와 배포 기록 목록·상세·빌드 로그는 [App Deployment API](../openapi/app-deployment.yaml)에 있다. 칸 실행 상태를 실제로 추적하는 시점과 GitHub push로 시작하는 배포·되돌리기·빌드 중 실시간 로그는 후속 계약 |
-| 빌드·실행 환경의 나머지 구성과 Server→Infra 호출 방식 | 인프라·백엔드 담당. 앱×환경 namespace와 삭제 책임은 위에 정했다 |
+| Server→Infra 호출 방식 | [내부 API 13.11](../openapi/internal.yaml)에 정했다 (빌드, 서비스 배포·교체·상태·로그·재시작·사용량·지우기, 환경·앱 지우기). 공개 주소 연결, 잠들기·깨우기, 실행 로그 보관 한도(3일·50 MiB)는 후속 |
