@@ -910,6 +910,7 @@ paths:
         활성 도메인 연결 **전체**로 만든 라우트 목록을 보낸다 ([23번 9장](../rules/resource-naming.md#9-https-도메인-연결의-인프라-부품)).
         Infra는 Caddy의 사용자 라우트를 이 목록으로 한 번에 교체하고, 실패하면 이전 설정을 그대로 둔다.
         사용자 라우트는 캐치올 라우트보다 앞에 둔다. 라우트의 id는 `domain-…`이다.
+        라우트는 `upstream`(VM의 `{내부 IP}:{포트}`)과 `service`(원터치 배포의 칸) 가운데 **하나만** 가리킨다. `service`를 받으면 Caddy는 Kubernetes 클러스터의 입구 하나로 보내고, 입구가 요청의 Host로 그 칸의 서비스를 고른다. 클러스터 입구 주소는 운영 정보라 이 명세에 쓰지 않는다. 칸이 아직 배포되지 않았거나 지워졌으면 입구가 404를 준다
         라우트 목록 전체에 대한 요청은 Infra 안에서 하나씩 차례로 처리한다. 200이면 `applied`는 항상 `true`다.
       requestBody:
         required: true
@@ -959,7 +960,8 @@ paths:
 
         - `period=hour`는 최근 1시간(점 간격 1분), `day`는 최근 24시간(점 간격 30분)이다. 점은 오래된 것부터(`at` 오름차순) 준다. 값은 그 구간의 평균이다
         - 단위 바꾸기: Proxmox의 CPU 값은 vCPU 전체 대비 비율(0~1)이라 100을 곱해 `cpu_percent`로, 네트워크·디스크 값은 초당 바이트라 그대로 `_bps`로 준다. 비트가 아니다
-        - **`memory_mb`는 지금 항상 `null`이다.** Proxmox가 주는 메모리 값은 VM 안에서 실제로 쓰는 양이 아니라, VM의 메모리 풍선(balloon)이 꺼져 있거나 캐시가 클 때 호스트가 내준 양으로 보일 수 있다. 어떤 값을 쓸지는 웹 4.8 사용량 정의를 정할 때 함께 정하고, 정해지면 이 칸 설명을 고쳐 값을 채운다. 그 전에는 Server가 이 칸을 화면에 쓰지 않는다
+        - `memory_mb`는 VM 안의 운영체제가 보고한 사용 메모리다(전체 − 여유). **파일 캐시를 포함**하므로 VM 안 `free`의 used보다 크게 나올 수 있다. Proxmox는 VM의 메모리 풍선(balloon) 장치로 이 값을 받는다. 그래서 Infra는 VM 설정에 `balloon: 0`을 두지 않는다
+        - 운영체제가 보고하지 않은 구간(balloon이 꺼졌거나 드라이버가 없다)의 `memory_mb`는 `null`이다. 그때 Proxmox가 대신 주는 값은 호스트가 VM에 내준 양이라 VM 안의 사용량과 다르다(V1에서 쓰지 않는 VM이 90%로 보인 원인)
         - 측정값이 없는 구간(VM이 꺼져 있었다 등)은 그 칸이 `null`이다. 0으로 채우지 않는다
         - Proxmox에 VM이 아직 없으면 오류가 아니라 빈 `points`다. VM 자체를 찾지 못하면 404 `RESOURCE_NOT_FOUND`다 (규약 2.1)
         - 맡은 노드 중 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`이다
@@ -1465,7 +1467,7 @@ paths:
       description: |
         컨테이너가 낸 출력을 줄 단위로 준다 (웹 8.30). `cursor`가 없으면 가장 최근 `limit`줄을, 있으면 그 뒤를 준다.
 
-        - 보관 한도(칸마다 3일 또는 50 MiB)는 **Infra가 지금 지키지 않는다.** 1차는 Kubernetes 노드가 보관하는 만큼만 준다. 한도를 지키려면 로그를 따로 모아 저장하는 곳이 필요하고, 그것은 이 명세의 범위 밖이다. 그래서 노드가 오래된 로그를 지웠거나 컨테이너가 교체된 뒤에는 앞부분이 없을 수 있다
+        - 보관 한도(칸마다 3일 또는 50 MiB)는 **Infra가 지금 지키지 않는다.** 1차는 Kubernetes 노드가 보관하는 만큼만 준다. 노드의 로그 회전은 크기 기준만 있고 시간 기준이 없으며, 컨테이너가 교체되거나 쫓겨나면 로그도 사라져서 3일을 지킬 수 없다. 다음 단계에서 로그를 따로 모아 저장하는 곳(Loki)을 둔다. 그래서 노드가 오래된 로그를 지웠거나 컨테이너가 교체된 뒤에는 앞부분이 없을 수 있다
         - 여러 복제나 재시작 사이의 순서는 줄의 `at`을 기준으로 한다
         - 서비스가 없으면 404 `RESOURCE_NOT_FOUND`다
       parameters:
@@ -2158,7 +2160,10 @@ components:
           description: 지운 규칙 수
     HttpsRoute:
       type: object
-      required: [id, host, upstream]
+      required: [id, host]
+      oneOf:
+        - required: [upstream]
+        - required: [service]
       properties:
         id:
           type: string
@@ -2168,7 +2173,21 @@ components:
           description: 연결할 전체 도메인 이름
         upstream:
           type: string
-          description: '보낼 곳. `{내부 IP}:{포트}`'
+          description: 'VM으로 보낼 곳. `{내부 IP}:{포트}`. `service`와 함께 쓰지 않는다'
+        service:
+          type: object
+          description: 원터치 배포의 칸(앱·환경·서비스)으로 보낸다. `upstream`과 함께 쓰지 않는다
+          required: [app_id, env_id, service_id]
+          properties:
+            app_id:
+              type: string
+              pattern: '^app-[0-9a-hjkmnp-tv-z]{12}$'
+            env_id:
+              type: string
+              pattern: '^env-[0-9a-hjkmnp-tv-z]{8}$'
+            service_id:
+              type: string
+              pattern: '^service-[0-9a-hjkmnp-tv-z]{8}$'
     HttpsRoutesRequest:
       type: object
       required: [routes]
@@ -2217,7 +2236,7 @@ components:
         memory_mb:
           type: [number, 'null']
           minimum: 0
-          description: 쓰는 메모리 (MiB). VM(13.9)은 정의가 정해지기 전이라 항상 `null`이다
+          description: 쓰는 메모리 (MiB). VM(13.9)은 운영체제가 보고한 사용량(파일 캐시 포함)이고, 보고가 없는 구간은 `null`이다
         net_in_bps:
           type: [number, 'null']
           minimum: 0

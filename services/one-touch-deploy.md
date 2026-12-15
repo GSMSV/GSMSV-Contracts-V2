@@ -154,4 +154,4 @@ grn:{소유자 id}:app-…                 ← 23번 서비스 자원 (소유자
 | 항목 | 정하는 사람 |
 |---|---|
 | 앱 API의 나머지 상태 이름과 배포 API 구조 | 백엔드·프론트엔드 담당. 앱 API의 이번 범위는 [OpenAPI](../openapi/app.yaml), 서비스 API는 [App Service API](../openapi/app-service.yaml), 환경 목록·상세·수정은 [App Environment API](../openapi/app-environment.yaml), 칸 상세·설정 수정은 [App Cell API](../openapi/app-cell.yaml), 칸 변수 넣기·바꾸기·지우기는 [App Variable API](../openapi/app-variable.yaml), 압축 파일 올려 배포·콘솔에서 배포와 배포 기록 목록·상세·빌드 로그는 [App Deployment API](../openapi/app-deployment.yaml)에 있다. 칸 실행 상태를 실제로 추적하는 시점과 GitHub push로 시작하는 배포·되돌리기·빌드 중 실시간 로그는 후속 계약 |
-| Server→Infra 호출 방식 | [내부 API 13.11](../openapi/internal.yaml)에 정했다 (빌드, 서비스 배포·교체·상태·로그·재시작·사용량·지우기, 환경·앱 지우기). 공개 주소 연결, 잠들기·깨우기, 실행 로그 보관 한도(3일·50 MiB)는 후속 |
+| Server→Infra 호출 방식 | [내부 API 13.11](../openapi/internal.yaml)에 정했다 (빌드, 서비스 배포·교체·상태·로그·재시작·사용량·지우기, 환경·앱 지우기). 공개 주소 연결은 13.7의 `service` 대상으로 정했다. 잠들기·깨우기, 실행 로그 보관 한도(3일·50 MiB)는 후속 |
