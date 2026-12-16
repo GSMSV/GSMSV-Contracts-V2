@@ -81,7 +81,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 | 칸 | 값 |
 |---|---|
 | `status` | `queued` → `running` → `succeeded` / `failed` / `canceled` |
-| `stage` | VM 만들기: `queued` → `cloning` → `configuring` → `booting` → `networking`. 빌드: `queued` → `provisioning` → `building` → `pushing`. 서비스 배포·재시작: `queued` → `preparing` → `rolling_out`(재시작은 `preparing` 없음). 그 밖의 작업: `queued` → `running`. 끝나도 마지막 단계를 그대로 둔다 |
+| `stage` | VM 만들기: `queued` → `cloning` → `configuring` → `booting` → `networking`. 빌드: `queued` → `provisioning` → `building` → `pushing`. 서비스 배포: `queued` → `preparing` → `pre_deploying` → `rolling_out`(`pre_deploying`은 `pre_deploy`가 있을 때만). 재시작: `queued` → `rolling_out`. 그 밖의 작업: `queued` → `running`. 끝나도 마지막 단계를 그대로 둔다 |
 | `queue_position` | `queued`일 때 같은 줄에서 앞에 선 작업 수. 그 줄에서 지금 실행 중인 작업도 센다. 그 밖에는 0 |
 | `type` | 작업 종류 (`vm.create`, `vm.delete`, `vm.power`, `vm.resize`, `snap.create`, `snap.delete`, `snap.restore`, `build.run`, `service.deploy`, `service.restart`, `service.delete`, `env.delete`, `app.delete`). 앞부분은 자원 접두사와 같다 |
 | `resource_id` | 작업 대상 자원 id |
@@ -152,6 +152,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 | 422 | `BUILD_TIMEOUT` | 빌드가 시간 상한(25분) 안에 끝나지 않았다 |
 | 422 | `PRE_DEPLOY_FAILED` | 배포 전 명령이 실패했거나 시간 상한 안에 끝나지 않았다. 옛 배포는 그대로다 |
 | 422 | `HEALTH_CHECK_FAILED` | 새 배포가 상태 확인을 시간 안에 넘기지 못했다. 옛 배포는 그대로다 |
+| 422 | `IMAGE_PULL_FAILED` | 새 배포의 이미지를 시간 안에 받지 못했다(없는 이미지·태그, 로그인 실패, 잘못된 이름). 옛 배포는 그대로다 |
 | 422 | `QUOTA_EXCEEDED` | 환경 하나의 안전 한도(ResourceQuota)를 넘었다. 소유자의 메모리 합계는 Server가 먼저 판단한다 |
 | 500 | `INTERNAL` | Infra 안의 예상하지 못한 오류 |
 | 503 | `UPSTREAM_UNAVAILABLE` | 외부 시스템이 응답하지 않는다 |
