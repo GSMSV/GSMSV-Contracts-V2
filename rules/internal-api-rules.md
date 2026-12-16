@@ -35,7 +35,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 
 ### 2.1 자원을 가리키는 값
 
-- 자원은 **자원 id**(`vm-…`, `port-…`, `domain-…`, `snap-…`)로 가리킨다. GRN은 쓰지 않는다 ([23번](resource-naming.md): 시스템 안에서는 자원 id, 사람이 보는 곳에서는 GRN)
+- 자원은 **자원 id**(`vm-…`, `port-…`, `domain-…`, `snap-…`, `app-…`, `env-…`, `service-…`, `deployment-…`)로 가리킨다. GRN은 쓰지 않는다 ([23번](resource-naming.md): 시스템 안에서는 자원 id, 사람이 보는 곳에서는 GRN)
 - Infra는 받은 id를 [상수 값](../constants/resource-id.md)의 정규식으로 검사하고, 틀리면 400 `INVALID_RESOURCE_ID`로 거절한다. GRN 파서는 두지 않는다. id가 게이트웨이 규칙·Proxmox·Caddy 명령의 인자로 넘어가기 때문이다
 - Infra가 만드는 인프라 객체(Proxmox VM 이름, 스냅샷 이름, 게이트웨이 규칙 주석, Caddy 라우트 id, Kubernetes 이름)에는 이 id를 적는다 ([23번](resource-naming.md))
 - **노드와 VM 번호**는 VM을 만들 때 Server가 본문으로 한 번 넘긴다. 그 뒤 호출은 `vm_id`만 보내고, Infra가 Proxmox VM 이름(= `vm_id`)으로 노드와 VM 번호를 찾는다. 노드끼리 VM 번호가 겹칠 수 있어서 VM 번호만으로 찾지 않는다
@@ -81,17 +81,17 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 | 칸 | 값 |
 |---|---|
 | `status` | `queued` → `running` → `succeeded` / `failed` / `canceled` |
-| `stage` | VM 만들기: `queued` → `cloning` → `configuring` → `booting` → `networking`. 그 밖의 작업: `queued` → `running`. 끝나도 마지막 단계를 그대로 둔다 |
+| `stage` | VM 만들기: `queued` → `cloning` → `configuring` → `booting` → `networking`. 빌드: `queued` → `provisioning` → `building` → `pushing`. 서비스 배포·재시작: `queued` → `preparing` → `rolling_out`(재시작은 `preparing` 없음). 그 밖의 작업: `queued` → `running`. 끝나도 마지막 단계를 그대로 둔다 |
 | `queue_position` | `queued`일 때 같은 줄에서 앞에 선 작업 수. 그 줄에서 지금 실행 중인 작업도 센다. 그 밖에는 0 |
-| `type` | 작업 종류 (`vm.create`, `vm.delete`, `vm.power`, `vm.resize`, `snap.create`, `snap.delete`, `snap.restore`). 앞부분은 자원 접두사와 같다 |
+| `type` | 작업 종류 (`vm.create`, `vm.delete`, `vm.power`, `vm.resize`, `snap.create`, `snap.delete`, `snap.restore`, `build.run`, `service.deploy`, `service.restart`, `service.delete`, `env.delete`, `app.delete`). 앞부분은 자원 접두사와 같다 |
 | `resource_id` | 작업 대상 자원 id |
 | `error` | `failed`일 때만. `{ code, retryable, details }` (5장과 같은 code) |
 
 - VM 만들기의 단계는 사용자에게 보여 주는 단계(대기 중(앞에 N명) → 복제 중 → 설정 중 → 부팅 중 → 네트워크 등록 중 → 완료, [기능별 정책](../policies/feature-policies.md))와 하나씩 맞는다. 화면 문구는 Server가 만든다
 - 폴링 간격은 Server가 정한다. 작업 상태 조회는 Infra 메모리만 읽으므로 1~2초 간격이어도 Proxmox에 부담을 주지 않는다
-- 취소: `POST /jobs/{job_id}/cancel`. `queued`면 바로 `canceled`, `running`이면 다음 단계로 넘어가기 전에 멈추고 만들다 만 것을 정리한다. 이미 끝난 작업이면 현재 상태만 준다
+- 취소: `POST /jobs/{job_id}/cancel`. `queued`면 바로 `canceled`, `running`이면 다음 단계로 넘어가기 전에 멈추고 만들다 만 것을 정리한다 (빌드는 단계 도중이라도 바로 멈춘다). 이미 끝난 작업이면 현재 상태만 준다
 - **진실은 Server DB에 있다.** Infra의 작업 기록은 메모리에만 있다. 끝난 작업은 끝난 뒤 1시간 이상 남기고, Infra가 다시 뜨면 사라진다
-- `GET /jobs/{job_id}`가 404 `JOB_NOT_FOUND`이면, Server는 대상 자원의 실제 상태를 Infra에 물어 operation을 마무리한다 ([경계 6.1](../policies/kotlin-go-boundary.md#61-오래-걸리는-작업)). VM은 `GET /vms/{vm_id}`로 실제 상태를 묻는다. 만들기는 `provisioned`로 끝까지 마쳤는지 본다 (`lock`이 있으면 잠시 뒤 다시 묻고, `lock` 없이 `false`면 만들다 만 VM이라 지우기로 정리한다). 전원·사양은 `power`·`vcpu`·`memory_mb`·`ssd_gb`로, 스냅샷 만들기·지우기는 `snapshots`로 본다. 엔드포인트마다 자세한 방법은 명세에 있다
+- `GET /jobs/{job_id}`가 404 `JOB_NOT_FOUND`이면, Server는 대상 자원의 실제 상태를 Infra에 물어 operation을 마무리한다 ([경계 6.1](../policies/kotlin-go-boundary.md#61-오래-걸리는-작업)). VM은 `GET /vms/{vm_id}`로 실제 상태를 묻는다. 만들기는 `provisioned`로 끝까지 마쳤는지 본다 (`lock`이 있으면 잠시 뒤 다시 묻고, `lock` 없이 `false`면 만들다 만 VM이라 지우기로 정리한다). 전원·사양은 `power`·`vcpu`·`memory_mb`·`ssd_gb`로, 스냅샷 만들기·지우기는 `snapshots`로 본다 (만드는 중에도 id가 먼저 나타나므로 만들기는 `lock`이 없을 때 본다). 엔드포인트마다 자세한 방법은 명세에 있다
 - Infra는 작업을 실패로 끝낼 때 만들다 만 것을 먼저 정리한다. 정리까지 실패하면 `error.details.cleanup`에 `failed`를 적는다
 
 ### 4.3 멱등 키
@@ -147,6 +147,12 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 | 422 | `TEMPLATE_NOT_FOUND` | 그 노드에 템플릿이 없다 |
 | 422 | `DISK_SHRINK_NOT_ALLOWED` | 디스크를 줄이려 했다 |
 | 422 | `GUEST_INIT_FAILED` | VM 안의 첫 부팅 설정(cloud-init)이 오류로 끝났다 |
+| 422 | `SOURCE_FETCH_FAILED` | 빌드할 소스를 받지 못했거나 압축 파일의 해시가 다르다 |
+| 422 | `BUILD_FAILED` | 빌드가 오류로 끝났다. 이유는 빌드 로그에 있다 |
+| 422 | `BUILD_TIMEOUT` | 빌드가 시간 상한(25분) 안에 끝나지 않았다 |
+| 422 | `PRE_DEPLOY_FAILED` | 배포 전 명령이 실패했거나 시간 상한 안에 끝나지 않았다. 옛 배포는 그대로다 |
+| 422 | `HEALTH_CHECK_FAILED` | 새 배포가 상태 확인을 시간 안에 넘기지 못했다. 옛 배포는 그대로다 |
+| 422 | `QUOTA_EXCEEDED` | 환경 하나의 안전 한도(ResourceQuota)를 넘었다. 소유자의 메모리 합계는 Server가 먼저 판단한다 |
 | 500 | `INTERNAL` | Infra 안의 예상하지 못한 오류 |
 | 503 | `UPSTREAM_UNAVAILABLE` | 외부 시스템이 응답하지 않는다 |
 | 504 | `UPSTREAM_TIMEOUT` | 정한 시간 안에 끝내지 못했다 |
@@ -226,7 +232,7 @@ Kotlin·Go 경계 문서는 **누가 무엇을 하는가**를 정한다. 이 문
 | 항목 | 정하는 곳 |
 |---|---|
 | 서비스 사이 인증의 방식과 자격증명 | 비공개 문서 (백엔드·Go 담당) |
-| VM 엔드포인트 (지표) | Go VM 엔진 구현 전 명세 PR |
-| Kubernetes 테넌트, 원터치 배포·서버리스의 Server → Infra 호출 | 서비스 실행 환경을 정한 뒤 명세 PR |
+| 원터치 배포의 앱 주소 라우트에 줄 id(13.7의 `domain-…` 자리), 잠들기·깨우기, PR 미리보기 | 서비스 실행 환경이 도는 것을 확인한 뒤 명세 PR |
+| 서비스 실행 로그의 보관 한도와 오래된 사용량 값의 저장. 다음 단계에서 로그는 Loki, 사용량은 Prometheus에 모은다. Loki에는 크기 기준 보관이 없어서 "50 MiB" 기준은 다시 정한다 | 기획과 함께 다음 단계에서 |
+| 서버리스의 Server → Infra 호출 | 서버리스 실행 환경을 정한 뒤 명세 PR |
 | 조정 간격 값 (7장) | 운영하며 정하는 설정값 |
-| VM 준비 확인(`networking` 단계)과 정상 종료(전원 `shutdown`·`reboot`)의 최대 대기 시간, 노드마다 동시에 도는 스냅샷 작업 수 | 실제 Proxmox 시험에서 재고 정하는 Infra 설정값 |
