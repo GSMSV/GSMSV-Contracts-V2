@@ -172,7 +172,7 @@ paths:
         - Proxmox VM 이름은 `id`(`vm-…`)다. 그 뒤 호출은 `vm_id`만 보내고, Infra가 이 이름으로 노드와 VM 번호를 찾는다 (규약 2.1)
         - 포트 규칙·HTTPS 라우트는 이 작업에 들어가지 않는다. Server가 선언형 맞추기(13.6·13.7)로 따로 보낸다. 규칙은 VM이 없어도 들어가므로 `202`를 받은 뒤 바로 보내도 된다
         - 접수 전에 동기로 하는 검사: 본문·id 형식(`cloud_init.password_hash` 모양 포함), 멱등 키, `internal_ip`가 Infra 설정의 내부 대역 안인지(밖이면 400 `INVALID_REQUEST`), 같은 `id`로 끝나지 않은 작업이 있는지(있으면 409 `INVALID_STATE`), 같은 이름의 VM이 Proxmox에 이미 있는지(있으면 409 `ALREADY_EXISTS`, 규약 4.3. 맡은 노드 중 하나라도 닿지 않으면 503 `UPSTREAM_UNAVAILABLE`, 규약 2.1). 그 밖의 실패는 작업의 `error`로 알린다
-        - 작업 실패 code: `VMID_TAKEN`(그 노드에서 VM 번호를 이미 쓴다. Server는 다음 후보로 새 요청을 만든다, 규약 5.3), `NODE_CAPACITY`(Proxmox가 자원이 모자라 거절했다), `TEMPLATE_NOT_FOUND`(그 노드에 `image` 템플릿이 없다), `DISK_SHRINK_NOT_ALLOWED`(`ssd_gb`가 템플릿 디스크보다 작다), `GUEST_INIT_FAILED`(VM 안의 cloud-init이 오류로 끝났다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`(준비 확인이 Infra 설정의 최대 대기 시간 안에 끝나지 않은 경우 포함), `INTERNAL`
+        - 작업 실패 code: `VMID_TAKEN`(그 노드에서 VM 번호를 이미 쓴다. Server는 다음 후보로 새 요청을 만든다, 규약 5.3), `NODE_CAPACITY`(Proxmox가 자원이 모자라 거절했다), `TEMPLATE_NOT_FOUND`(그 노드에 `image` 템플릿이 없다), `DISK_SHRINK_NOT_ALLOWED`(`ssd_gb`가 템플릿 디스크보다 작다), `GUEST_INIT_FAILED`(VM 안의 cloud-init이 오류로 끝났다), `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`(준비 확인이 최대 대기 시간 5분 안에 끝나지 않은 경우 포함), `INTERNAL`
         - 실패하거나 취소되면 만들다 만 VM을 지운다. 지우기까지 실패하면 `error.details.cleanup`이 `failed`다 (규약 4.2)
         - `cloud_init.password_hash`는 해시여도 비밀값으로 다룬다. 로그·오류 본문·작업 상태 어디에도 넣지 않는다
       parameters:
@@ -458,7 +458,7 @@ paths:
         | `shutdown` | 운영체제에 종료를 요청하고 꺼질 때까지 기다린다. Proxmox가 게스트 에이전트로, 에이전트가 없으면 ACPI로 요청한다 | 꺼져 있으면 바로 성공 |
         | `reboot` | 운영체제에 종료를 요청해 끈 뒤 다시 켠다. 적용을 기다리던 사양(13.4)이 이때 적용된다 | 꺼져 있으면 켠다 |
 
-        - `shutdown`·`reboot`에서 운영체제가 Infra 설정의 최대 대기 시간 안에 꺼지지 않으면 작업이 `UPSTREAM_TIMEOUT`으로 실패한다. Infra는 강제로 끄지 않으므로 VM은 켜진 채로 남는다. 강제로 끌지는 Server가 정한다 (`stop`)
+        - `shutdown`·`reboot`에서 운영체제가 최대 대기 시간 3분 안에 꺼지지 않으면 작업이 `UPSTREAM_TIMEOUT`으로 실패한다. Infra는 강제로 끄지 않으므로 VM은 켜진 채로 남는다. 강제로 끌지는 Server가 정한다 (`stop`)
         - 작업이 성공으로 끝나는 때: `start`는 Proxmox가 `running`을, `stop`·`shutdown`은 `stopped`를 보고할 때다. `reboot`는 한 번 꺼진 뒤 다시 `running`이 될 때다. 운영체제가 다 올라왔는지(게스트 에이전트 응답)는 기다리지 않는다
         - `reboot`에서 다시 켜기가 실패하면 VM은 꺼진 채로 남고 작업이 실패한다. 적용을 기다리던 사양(13.4)으로 켜다가 노드 자원이 모자란 경우가 그렇다. Server는 `GET /vms/{vm_id}`의 `power`로 전원 상태를 맞춘다
         - 만료·초기 설정 중 같은 사용 규칙은 Server가 판단한다. Infra는 받은 동작을 한다 ([Kotlin·Go 경계](../policies/kotlin-go-boundary.md))
@@ -582,11 +582,11 @@ paths:
         - Proxmox 스냅샷 이름은 `id`(`snap-…`)다. 사용자가 붙인 이름·설명은 Server에만 둔다. Infra는 사용자 문장을 다루지 않는다 (규약 11장)
         - 켜진 VM에서도 찍는다. Proxmox가 게스트 에이전트로 VM 안의 파일시스템을 잠깐 멈춘 뒤 찍어서, 쓰다 만 파일이 담기지 않게 한다. 에이전트가 없으면 멈추지 않고 찍는다
         - 개수 한도와 자동 스냅샷 시각은 Server가 정한다. 자동 스냅샷도 이 엔드포인트로 만든다
-        - 같은 노드에서 동시에 도는 스냅샷 작업 수는 Infra 설정으로 제한한다. 넘치면 `queued`로 기다리고 `queue_position`이 채워진다 (자정 자동 스냅샷이 몰릴 때)
+        - 같은 노드에서는 스냅샷 작업(만들기·지우기·되돌리기)을 한 번에 하나씩 한다. 나머지는 `queued`로 기다리고 `queue_position`이 채워진다 (자정 자동 스냅샷이 몰릴 때)
         - 접수 전에 동기로 하는 검사: 본문·id 형식(틀리면 400 `INVALID_RESOURCE_ID`), 멱등 키, 이 VM의 끝나지 않은 작업과 Proxmox 잠금(409 `INVALID_STATE`, 13.3과 같다), VM이 있는지(404·503, 13.3과 같다), 이 VM에 같은 이름의 스냅샷이 있는지(있으면 409 `ALREADY_EXISTS`, 규약 4.3)
         - 작업 실패 code: `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `INTERNAL`
         - 실패하거나 취소되면 만들다 만 스냅샷을 지운다. 지우기까지 실패하면 `error.details.cleanup`이 `failed`다 (규약 4.2)
-        - 작업 기록을 잃었으면 Server는 `GET /vms/{vm_id}`를 본다. `snapshots`에 id가 있으면 성공, `lock`이 있으면 잠시 뒤 다시 묻고, 둘 다 아니면 실패로 끝낸다
+        - 작업 기록을 잃었으면 Server는 `GET /vms/{vm_id}`를 본다. `lock`이 있으면 잠시 뒤 다시 묻는다. `lock`이 없고 `snapshots`에 id가 있으면 성공, 없으면 실패로 끝낸다. 만드는 중에도 id가 `snapshots`에 먼저 나타나므로 `lock`을 먼저 본다
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
