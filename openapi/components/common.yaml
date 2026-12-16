@@ -13,7 +13,8 @@ components:
       bearerFormat: JWT
       description: |
         이 서버가 발급한 액세스 토큰(HS256 JWT). `Authorization: Bearer` 헤더를 먼저 보고,
-        없으면 `access_token` 쿠키에서 꺼낸다. 다른 사이트 요청(`Sec-Fetch-Site: cross-site`)에는 쿠키를 쓰지 않는다.
+        없으면 `__Host-access_token` 쿠키에서 꺼낸다. 다른 사이트 요청(`Sec-Fetch-Site: cross-site`)에는 쿠키를 쓰지 않는다.
+        쿠키로 인증하는 쓰기 요청(`POST`·`PUT`·`PATCH`·`DELETE`)은 `Origin`이 서버 설정의 허용 목록(웹 콘솔 출처)에 있을 때만 쿠키를 쓴다 (`auth.yaml` 「토큰」).
   parameters:
     Cursor:
       name: cursor
