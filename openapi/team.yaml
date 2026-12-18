@@ -557,7 +557,7 @@ paths:
       description: |
         해체 요청 전에 삭제될 팀 VM·DB·앱을 확인한다. 서버리스 함수는 이 버전의 대상에 포함하지 않으며 후속 범위로 둔다.
 
-        권한: 팀장 (동작 `disband_team`)
+        권한: 팀장 또는 관리자 (동작 `disband_team`)
       responses:
         '200':
           description: 해체 시 삭제될 자원
