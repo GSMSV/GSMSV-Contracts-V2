@@ -49,7 +49,7 @@ paths:
   /api/v2/users/me/connections/github/callback:
     get:
       tags: [User Connections]
-      operationId: handleGithubConnectionCallback
+      operationId: handleUserGithubConnectionCallback
       summary: GitHub 계정 연결 callback (2.6)
       description: |
         OAuth state가 유효하고 아직 사용되지 않았는지 확인한 뒤 즉시 소모한다. 인가 코드를 교환해 GitHub 사용자 번호와 표시용 이름을 조회한다.
@@ -81,7 +81,7 @@ paths:
         '302':
           description: |
             성공: `Location: {프론트}/settings/account/connections?github=connected`
-            실패: `Location: {프론트}/settings/account/connections?error={code}`
+            실패: `Location: {프론트}/settings/account/connections?github=failed&error={code}`
             OAuth callback은 브라우저 리다이렉트라 state 오류(400), 이미 연결됨(409), provider 교환 실패도 HTTP 302로 돌려보내며,
             실제 분기 결과는 `error` query의 오류 코드로 전달한다.
           headers:
@@ -103,7 +103,7 @@ paths:
         '401':
           $ref: './components/common.yaml#/components/responses/Unauthenticated'
         '404':
-          description: 현재 사용자에게 GitHub 연결이 없다 (`NOT_FOUND`)
+          description: 현재 사용자에게 GitHub 연결이 없다 (`RESOURCE_NOT_FOUND`)
           content:
             application/json:
               schema:
@@ -130,7 +130,7 @@ paths:
   /api/v2/users/me/connections/discord/callback:
     get:
       tags: [User Connections]
-      operationId: handleDiscordConnectionCallback
+      operationId: handleUserDiscordConnectionCallback
       summary: Discord 계정 연결 callback (2.9)
       description: |
         OAuth state가 유효하고 아직 사용되지 않았는지 확인한 뒤 즉시 소모한다. 인가 코드를 교환해 Discord 사용자 번호와 표시용 이름을 조회한다.
@@ -162,7 +162,7 @@ paths:
         '302':
           description: |
             성공: `Location: {프론트}/settings/account/connections?discord=connected`
-            실패: `Location: {프론트}/settings/account/connections?error={code}`
+            실패: `Location: {프론트}/settings/account/connections?discord=failed&error={code}`
             OAuth callback은 브라우저 리다이렉트라 state 오류(400), 이미 연결됨(409), provider 교환 실패도 HTTP 302로 돌려보내며,
             실제 분기 결과는 `error` query의 오류 코드로 전달한다.
           headers:
@@ -183,7 +183,7 @@ paths:
         '401':
           $ref: './components/common.yaml#/components/responses/Unauthenticated'
         '404':
-          description: 현재 사용자에게 Discord 연결이 없다 (`NOT_FOUND`)
+          description: 현재 사용자에게 Discord 연결이 없다 (`RESOURCE_NOT_FOUND`)
           content:
             application/json:
               schema:

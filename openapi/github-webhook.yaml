@@ -25,8 +25,9 @@ paths:
         원본 요청 본문 바이트와 설정된 webhook secret으로 HMAC-SHA256 검증하고,
         상수 시간 비교가 성공한 뒤에만 본문을 해석한다. `X-GitHub-Delivery`는 UUID이며,
         같은 delivery는 저장된 결과를 돌려주고 판단·알림을 중복 생성하지 않는다. delivery id와
-        결과는 연결된 앱이 존재하는 동안 보관한다. 처리하지 못해 delivery 기록을 남기지 못한
-        경우에는 5xx로 응답해 GitHub가 재전송할 수 있게 한다.
+        결과는 7일간 보관한다. 처리하지 못해 delivery 기록을 남기지 못한 경우에는 5xx로 응답한다.
+        GitHub는 실패한 delivery를 자동 재전달하지 않으므로, 누락 delivery는 별도 운영 절차로
+        다시 처리한다. webhook 응답은 10초 이내에 완료한다.
 
         secret은 코드나 저장소에 두지 않고 `GITHUB_WEBHOOK_SECRET` 환경 설정으로 주입한다.
         회전 중에는 `GITHUB_WEBHOOK_PREVIOUS_SECRET`에 직전 값을 설정해 새 값과 함께 검증한다.
@@ -40,15 +41,15 @@ paths:
         `ignored`로 기록한다.
         push payload의 `repository.full_name`이 앱 서비스에 저장된 `repo`와 정확히 같지 않으면
         배포 판단 없이 `ignored`로 기록한다. 대소문자 변환이나 별칭 비교는 하지 않는다.
-        같은 저장소가 여러 앱 서비스에 연결되어 있으면 일치하는 앱 자원 전체를 판단한다. 결과는
-        하나로 합쳐 `approval_required` 또는 `TeamNotApproved`가 하나라도 있으면
-        `linked_actor` / `approval_required`를 우선하고, 그렇지 않으면 허용 결과가 하나라도 있을 때
-        `linked_actor` / `deploy_allowed`로 기록한다. 모든 대상이 기존 권한 규칙에서 접근 불가
-        (`NotFound`)일 때만 `linked_actor` / `no_deploy`다. 대상 순서로 결과를 고르지 않는다.
-        현재 앱 서비스 모델에는 branch와 GitHub installation id가 저장되지 않으므로 branch 필터나
-        installation 권한 검증은 하지 않는다. `installation.id`는 push payload 형식 검증에만 쓰며,
-        실제 배포 실행 전에는 저장소 소유자와 연결을 다시 확인해야 한다. 태그 push와 branch 삭제는
-        `ignored`로 기록한다.
+        같은 저장소가 여러 앱 서비스에 연결되어 있으면 각 서비스의 소스 연결이 `connected`이고,
+        push의 `ref`와 일치하는 환경의 `auto_deploy`가 켜진 경우에만 판단 대상이다. 조건을 만족하지
+        않는 서비스는 `ignored`로 처리한다. 승인 대기·거절·해체 중인 팀의 서비스는 `no_deploy`다.
+        대상 결과는 하나로 합쳐 접근 가능한 승인 필요 대상이 하나라도 있으면 `approval_required`를
+        우선하고, 그렇지 않으면 허용 결과가 하나라도 있을 때 `deploy_allowed`로 기록한다. 모든
+        대상에 접근할 수 없으면 `no_deploy`다. 대상 순서로 결과를 고르지 않는다. `watch_paths`와
+        `root_dir`은 push payload에 변경 파일 목록이 없으므로 빌드 단계에서 판단한다.
+        `installation.id`는 push payload 형식 검증에만 쓰며, 실제 배포 실행 전에는 저장소 소유자와
+        연결을 다시 확인해야 한다. 태그 push와 branch 삭제는 `ignored`로 기록한다.
 
         actor는 payload의 `sender.id`로 식별하고, 커밋 작성자나 `pusher` 문자열은 신원으로 쓰지 않는다.
         `sender`가 없거나 `login`이 `ghost`이거나 사용자 번호가 GitHub 연결에 없으면
@@ -157,13 +158,19 @@ paths:
               schema:
                 $ref: './components/common.yaml#/components/schemas/ErrorResponse'
         '401':
-          description: 서명 누락 또는 검증 실패 (`GITHUB_WEBHOOK_SIGNATURE_INVALID`)
+          description: 서명 누락 또는 검증 실패 (`UNAUTHENTICATED`)
           content:
             application/json:
               schema:
                 $ref: './components/common.yaml#/components/schemas/ErrorResponse'
         '503':
-          description: webhook secret 설정이 없어 요청을 안전하게 확인할 수 없음 (`GITHUB_WEBHOOK_NOT_CONFIGURED`)
+          description: webhook secret 설정이 없어 요청을 안전하게 확인할 수 없음 (`UPSTREAM_UNAVAILABLE`)
+          content:
+            application/json:
+              schema:
+                $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+        '413':
+          description: 요청 본문이 25 MiB를 초과함 (`PAYLOAD_TOO_LARGE`)
           content:
             application/json:
               schema:
