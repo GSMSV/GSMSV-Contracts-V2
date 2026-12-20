@@ -43,6 +43,8 @@ paths:
           $ref: './components/common.yaml#/components/responses/Unauthenticated'
         '409':
           $ref: '#/components/responses/AppConflict'
+        '422':
+          $ref: '#/components/responses/AppQuotaExceeded'
     get:
       tags: [App]
       operationId: listPersonalApps
@@ -87,6 +89,8 @@ paths:
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/AppConflict'
+        '422':
+          $ref: '#/components/responses/AppQuotaExceeded'
     get:
       tags: [App]
       operationId: listTeamApps
@@ -318,7 +322,13 @@ components:
           schema:
             $ref: '#/components/schemas/AppDetail'
     AppConflict:
-      description: 소유자별 앱 개수 한도 초과 등 생성 충돌
+      description: 멱등 키 처리 중 또는 삭제 중인 자원과의 상태 충돌 (`CONFLICT`)
+      content:
+        application/json:
+          schema:
+            $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+    AppQuotaExceeded:
+      description: 개인 앱 2개 또는 팀 앱 4개 한도를 넘는다 (`QUOTA_EXCEEDED`). `details.limit`에 한도, `details.used`에 지금 쓰는 개수를 준다
       content:
         application/json:
           schema:
