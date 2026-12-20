@@ -75,11 +75,12 @@
 - GitHub의 숫자 `installation_id`와 이름이 겹치지 않도록 `ghi`가 아니라 `ghc`를 쓴다 ([GitHub Connection API](../openapi/github.yaml))
 - 개인 연결은 경로에 소유자 id를 넣지 않는다. 요청자 본인 소유로 암묵 처리한다 (`/api/v2/github/connections/{connection_id}`, 개인 앱 경로와 같은 방식). 팀 연결은 팀 id를 경로에 넣는다 (`/api/v2/teams/{team_id}/github/connections/{connection_id}`). 두 경우 모두 서버는 그 연결이 요청자가 볼 수 있는 소유자(본인 또는 그 팀)에 속하는지 확인하고, 아니면 404로 거절한다
 
-### 작업 기록 (GRN이 없고 자기 id만 가진다)
+### 작업 기록과 알림 (GRN이 없고 자기 id만 가진다)
 
 | 접두사 | 대상 | 예 |
 |---|---|---|
 | `op` | 오래 걸리는 작업 (operation) | `op-7w8k9q0p1a2s` |
+| `ntf` | 알림 | `ntf-4k8m2q9t` |
 
 - 자원이 아니라 자원에 대한 작업 기록이다. 권한은 대상 자원으로 판단한다 ([Operation API](../openapi/operation.yaml))
 - Infra의 `job-`·`boot-`는 Infra가 정하는 값이라 이 표에 넣지 않는다 ([내부 API 공통 규약 2장](../rules/internal-api-rules.md))
@@ -135,6 +136,7 @@
 | 초대 id | `^inv-[0-9a-hjkmnp-tv-z]{12}$` |
 | GitHub 연결 id | `^ghc-[0-9a-hjkmnp-tv-z]{12}$` |
 | operation id | `^op-[0-9a-hjkmnp-tv-z]{12}$` |
+| 알림 id | `^ntf-[0-9a-hjkmnp-tv-z]{8}$` |
 | 하위 자원 id | `^(snap|port|domain|fwrule|trigger|version|backup|service|env|deployment)-[0-9a-hjkmnp-tv-z]{8}$` |
 
 - 하위 자원 표기는 한 단계만 받는다. 하위 id 뒤에 `/`가 더 오면 틀린 표기다
