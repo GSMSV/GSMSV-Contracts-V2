@@ -572,7 +572,10 @@ components:
           type: string
           pattern: '^ghc-[0-9a-hjkmnp-tv-z]{12}$'
         github_account:
-          $ref: '#/components/schemas/GithubAccount'
+          description: 콜백에서 계정을 확인하기 전(`connecting`)이나 한 번도 연결되지 못한 `failed` 연결은 null이다
+          oneOf:
+            - $ref: '#/components/schemas/GithubAccount'
+            - type: 'null'
         status:
           $ref: '#/components/schemas/GithubConnectionStatus'
         connected_by:
@@ -581,6 +584,7 @@ components:
         connected_at:
           type: string
           format: date-time
+          description: 연결을 시작한 시각
         updated_at:
           type: string
           format: date-time
