@@ -171,6 +171,7 @@ paths:
       description: |
         `failed`·`suspended`·`disconnected` 연결을 다시 `connecting`으로 돌리고 GitHub 설치 화면 주소를 다시 준다.
         같은 연결 id를 그대로 쓴다.
+        이미 `connected` 또는 `connecting`인 연결은 409 `CONFLICT`로 거절한다.
 
         권한: 본인
       parameters:
@@ -186,6 +187,8 @@ paths:
           $ref: './components/common.yaml#/components/responses/Unauthenticated'
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/GithubReconnectConflict'
   /api/v2/github/connections/{connection_id}/repositories:
     parameters:
       - $ref: '#/components/parameters/ConnectionId'
@@ -343,6 +346,8 @@ paths:
           $ref: './components/common.yaml#/components/responses/Forbidden'
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/GithubReconnectConflict'
   /api/v2/teams/{team_id}/github/connections/{connection_id}/repositories:
     parameters:
       - $ref: './team.yaml#/components/parameters/TeamId'
@@ -536,6 +541,12 @@ components:
             next_cursor: null
     GithubConnectionNotReady:
       description: 연결이 `connected`가 아니다 (`CONFLICT`)
+      content:
+        application/json:
+          schema:
+            $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+    GithubReconnectConflict:
+      description: 이미 `connected` 또는 `connecting`인 연결은 다시 연결할 수 없다 (`CONFLICT`)
       content:
         application/json:
           schema:
