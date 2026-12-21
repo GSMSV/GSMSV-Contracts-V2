@@ -191,10 +191,12 @@ components:
           description: 자동 재배포 대상 브랜치. 서비스 소스를 아직 고르지 않았으면 null
         auto_deploy:
           type: boolean
-          description: 대상 브랜치에 push가 오면 자동으로 다시 배포할지. 기본값은 서버가 정한다
+          default: true
+          description: 대상 브랜치에 push가 오면 자동으로 다시 배포할지. 기본값은 true다. `branch`가 null이면 대상 브랜치가 없어 자동 배포하지 않는다
         wait_for_ci:
           type: boolean
-          description: 자동 배포 전에 CI 통과를 기다릴지. 기본값은 서버가 정한다
+          default: false
+          description: 자동 배포 전에 CI 통과를 기다릴지. 기본값은 false다
         created_at:
           type: string
           format: date-time
