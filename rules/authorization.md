@@ -140,6 +140,7 @@
 | 승인 대기 | 할당량을 사용하는 팀 서비스 자원 생성 (VM·데이터베이스·함수·앱) | 403 `TEAM_NOT_APPROVED` |
 | 거절됨 | 팀 자원 생성, 팀원 초대 | 403 `TEAM_NOT_APPROVED` |
 | 해체 중 (`dissolving`) | 팀 서비스 자원 생성 (VM·데이터베이스·함수·앱)과 팀 앱의 서비스 생성. 해체 요청 중(`dissolution_requested`)은 막지 않는다 | 403 `TEAM_NOT_APPROVED` |
+| 해체 완료 (`dissolved`) | 팀 서비스 자원 생성 (VM·데이터베이스·함수·앱)과 팀 앱의 서비스 생성 | 403 `TEAM_NOT_APPROVED` |
 
 ## 9. 개발 중 결정 (원안)
 
