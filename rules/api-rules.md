@@ -51,7 +51,7 @@
 
 아래는 규칙 문서가 정하지 않고 API 명세를 쓰면서 정하기로 한 항목이다. 정한 결과를 명세에 쓰고, 백엔드와 프론트엔드가 합의했는지 PR에서 확인한다.
 
-- URL에 GRN을 넣는 방법 (GRN에는 `:`, 하위 자원 표기에는 `/`가 들어 있다). [앱 API](../openapi/app.yaml)는 서비스 자원 GRN 전체를 한 경로 구간에 넣고 `:`를 퍼센트 인코딩한다. 하위 자원 표기의 URL 방식은 아직 정하지 않았다
+- URL에 GRN을 넣는 방법 (GRN에는 `:`, 하위 자원 표기에는 `/`가 들어 있다). [앱 API](../openapi/app.yaml)는 서비스 자원 GRN 전체를 한 경로 구간에 넣고 `:`를 퍼센트 인코딩한다. 하위 자원은 `{부모 GRN}/{하위 id}` 표기를 그대로 URL에 쓰지 않고, 전용 명사 경로 구간을 더해 가리킨다 (`/services/{service_id}`, `/envs/{env_id}`). id가 없는 설정값(칸)은 그 부모들의 명사 구간을 이어 가리킨다 (`/services/{service_id}/envs/{env_id}`, [App Cell API](../openapi/app-cell.yaml))
 - `permissions` 키 형식(`delete` / `vm.delete`)과 동작 이름 목록. 앞부분은 자원 접두사와 같게 쓴다 (`vm.`, `snap.`, `team.`). 확정 전까지 서버는 동작 이름 소문자(`invite_member`, `view_access_info`)로 내보내고, 명세도 그 키로 쓴다
 - 공통 에러 `code` 값의 목록 (형식 검사 실패의 응답은 [4장](#4-형식-검사-실패의-응답)에 정했다)
 - 목록 조회의 페이지 나누기 방식
