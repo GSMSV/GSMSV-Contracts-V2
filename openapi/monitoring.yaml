@@ -287,7 +287,17 @@ paths:
       operationId: listNodeVms
       summary: 노드별 VM 목록 (11.15)
       description: |
-        가상화 서버 기준으로 그 노드의 VM을 준다. DB에 없는 고아 VM도 나온다.
+        가상화 서버 기준으로 그 노드의 VM을 준다. DB에 없는 고아 VM도 나온다. 순서는 `vmid` 오름차순이다.
+
+        `classification`은 Server가 Proxmox VM 이름과 DB의 VM 기록을 비교해 정한다.
+
+        | 분류 | 조건 |
+        |---|---|
+        | `managed` | 이름이 VM id 형식이고, 삭제되지 않은 VM 기록 중 id·노드·`vmid`가 모두 같은 것이 있다. 기록에 노드나 `vmid`가 없으면(v1에서 옮겨 온 VM처럼 모르는 경우) 그 칸은 비교하지 않는다. 기록의 상태(만드는 중·실행·정지·삭제 중·실패)는 따지지 않는다 |
+        | `orphan` | 이름이 VM id 형식인데 `managed` 조건에 맞는 기록이 없다. 기록이 없거나 삭제가 끝난 표시만 남은 경우(지우다 남은 VM), 같은 id의 기록이 다른 노드나 다른 `vmid`를 가리키는 경우(VM은 노드를 옮기지 않으므로 기록과 다른 곳에 있는 사본이다)다 |
+        | `unmanaged` | 이름이 VM id 형식이 아니다(빈 이름 포함). 템플릿은 이름과 상관없이 `unmanaged`다 (GSMSV가 VM으로 만든 것이 아니다) |
+
+        v1에서 옮겨 온 VM도 옮길 때 Proxmox VM 이름을 v2 VM id로 바꾼다. 그래서 옮겨 온 VM도 위 기준으로 `managed`가 된다
 
         권한: 관리자
       responses:
@@ -470,7 +480,7 @@ components:
         classification:
           type: string
           enum: [managed, orphan, unmanaged]
-          description: GSMSV가 관리하는 VM / DB에 없는 고아 VM / GSMSV와 상관없는 VM
+          description: GSMSV가 관리하는 VM / DB에 없는 고아 VM / GSMSV와 상관없는 VM. 기준은 11.15 설명에 있다
         grn:
           type: [string, 'null']
-          description: 관리하는 VM만 준다
+          description: '`managed`일 때만 그 VM 기록으로 만들어 준다. 나머지는 `null`이다'
