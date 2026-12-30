@@ -65,7 +65,8 @@ info:
     | 상태 | code | 뜻 |
     |---|---|---|
     | 400 | `VALIDATION_FAILED` | `file` 파트가 없거나 zip·tar.gz가 아닌 확장자 |
-    | 409 | `CONFLICT` | 그 서비스의 소스 종류가 `archive`가 아니다 |
+    | 409 | `SOURCE_TYPE_MISMATCH` | 그 서비스의 소스 종류가 `archive`가 아니다. `details.expected`는 `["archive"]`, `details.actual`은 지금 소스 종류(`github`·`image`) |
+    | 409 | `CONFLICT` | 서비스가 삭제 중이다 |
     | 413 | `PAYLOAD_TOO_LARGE` | 파일이 100 MiB를 넘는다. 서버는 `Content-Length`로 먼저 막아 파일을 다 받지 않는다 |
 
     콘솔 배포 오류 `code`
@@ -74,7 +75,10 @@ info:
     |---|---|---|
     | 400 | `VALIDATION_FAILED` | `commit` 형식이 틀리다, 환경 브랜치에 없는 커밋이다, 이미지 소스에 `commit`을 보냈다 (`details.fields`에 `commit`) |
     | 409 | `APP_SUSPENDED` | 만료로 정지된(`suspended`) 앱이다. 연장하면 다시 배포할 수 있다 |
-    | 409 | `CONFLICT` | 소스 종류가 `archive`다(`/archive`를 쓴다), 환경 브랜치가 없다(정하지 않았거나 GitHub에 없다), GitHub 연결이 `connected`가 아니다, 앱·서비스가 삭제 중이다 |
+    | 409 | `SOURCE_TYPE_MISMATCH` | 소스 종류가 `archive`다(`/archive`를 쓴다). `details.expected`는 `["github", "image"]`, `details.actual`은 `archive` |
+    | 409 | `ENV_BRANCH_NOT_SET` | GitHub 소스인데 환경 브랜치를 정하지 않았거나, 정한 브랜치가 GitHub에 없다. 두 경우 모두 환경 수정(8.13)으로 브랜치를 (다시) 고른다. `details.env_id` |
+    | 409 | `GITHUB_CONNECTION_NOT_READY` | GitHub 연결이 `connected`가 아니다. `details.connection_id`, `details.status`(지금 연결 상태) |
+    | 409 | `CONFLICT` | 앱·서비스가 삭제 중이다, 같은 멱등 키의 처음 요청이 아직 처리 중이다 |
     | 503 | `UPSTREAM_UNAVAILABLE` | GitHub API가 응답하지 않는다. 502는 쓰지 않는다 |
 servers:
   - url: https://{host}
@@ -136,11 +140,18 @@ paths:
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
-          description: 그 서비스의 소스 종류가 `archive`가 아니다 (`CONFLICT`)
+          description: |
+            그 서비스의 소스 종류가 `archive`가 아니다(`SOURCE_TYPE_MISMATCH`, `details.expected`·`details.actual`),
+            서비스가 삭제 중이다(`CONFLICT`)
           content:
             application/json:
               schema:
                 $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+              example:
+                code: SOURCE_TYPE_MISMATCH
+                message: 이 서비스의 소스 종류로는 할 수 없는 배포입니다.
+                request_id: req-4p8w2k9m1xza
+                details: { expected: [archive], actual: github }
         '413':
           description: 파일이 100 MiB를 넘는다 (`PAYLOAD_TOO_LARGE`)
           content:
@@ -162,11 +173,12 @@ paths:
         권한 없는 사람의 push로 배포되지 않은 커밋을 팀장·DevOps(개인 앱은 소유자)가 내보낼 때도 이 API를 쓴다.
 
         - 소스가 GitHub: `commit`이 없으면 환경 브랜치(`branch`)의 최신 커밋을 GitHub에 물어 쓴다.
-          환경 브랜치를 정하지 않았거나 GitHub에서 찾지 못하면 409 `CONFLICT`다.
+          환경 브랜치를 정하지 않았거나 GitHub에서 찾지 못하면 409 `ENV_BRANCH_NOT_SET`이다 (`commit`을 보내도 같다).
+          GitHub 연결이 `connected`가 아니면 409 `GITHUB_CONNECTION_NOT_READY`다.
           `commit`을 보내면 연결한 저장소의 환경 브랜치 최신 커밋이거나 그 조상이어야 한다. 아니면 400 `VALIDATION_FAILED`다
           (다른 저장소·브랜치의 커밋을 빌드하지 않게 한다)
         - 소스가 이미지: 서비스에 저장된 이미지(태그 포함)로 배포한다. `commit`을 보내면 400 `VALIDATION_FAILED`다
-        - 소스가 압축 파일: 409 `CONFLICT`다. 압축 파일은 `/archive`로 올린다
+        - 소스가 압축 파일: 409 `SOURCE_TYPE_MISMATCH`다. 압축 파일은 `/archive`로 올린다
         - 만료로 정지된(`suspended`) 앱은 409 `APP_SUSPENDED`다
         - 같은 칸에 끝나지 않은 배포가 있어도 새 배포를 `queued`로 만든다. 앞의 배포를 취소하지 않는다 (차례대로 처리한다)
         - 같은 `Idempotency-Key`로 다시 보내면 처음 응답(같은 배포 id·작업 id)을 돌려준다. 배포가 두 번 만들어지지 않는다
@@ -211,12 +223,19 @@ paths:
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
           description: |
-            만료로 정지된 앱(`APP_SUSPENDED`). 압축 파일 소스, 환경 브랜치 없음, GitHub 연결이 connected가 아님,
-            앱·서비스 삭제 중, 같은 멱등 키의 처음 요청이 아직 처리 중(`CONFLICT`)
+            만료로 정지된 앱(`APP_SUSPENDED`), 압축 파일 소스(`SOURCE_TYPE_MISMATCH`, `details.expected`·`details.actual`),
+            환경 브랜치를 정하지 않았거나 GitHub에 없음(`ENV_BRANCH_NOT_SET`, `details.env_id`),
+            GitHub 연결이 `connected`가 아님(`GITHUB_CONNECTION_NOT_READY`, `details.connection_id`·`details.status`),
+            앱·서비스 삭제 중이거나 같은 멱등 키의 처음 요청이 아직 처리 중(`CONFLICT`)
           content:
             application/json:
               schema:
                 $ref: './components/common.yaml#/components/schemas/ErrorResponse'
+              example:
+                code: ENV_BRANCH_NOT_SET
+                message: 환경에 배포할 브랜치가 없습니다. 환경 설정에서 브랜치를 골라 주세요.
+                request_id: req-4p8w2k9m1xza
+                details: { env_id: env-6b1n5m9k }
         '422':
           description: 같은 멱등 키에 다른 요청 (`IDEMPOTENCY_KEY_REUSED`)
           content:
