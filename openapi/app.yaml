@@ -47,10 +47,22 @@ paths:
           $ref: '#/components/responses/AppQuotaExceeded'
     get:
       tags: [App]
-      operationId: listPersonalApps
-      summary: 내 개인 앱 목록
-      description: 로그인한 사람의 개인 앱만 돌려준다. 최신 생성 순이다
+      operationId: listApps
+      summary: 앱 목록
+      description: |
+        내가 볼 수 있는 앱 목록을 준다. 볼 수 없는 앱은 나오지 않는다. 최신 생성 순(`created_at` 내림차순, 같으면 `id` 내림차순)이다.
+
+        권한: 로그인한 사용자 (개인 본인 / 팀 팀원 전원). 관리자는 `owner`를 빼면 모든 앱을 본다
       parameters:
+        - name: owner
+          in: query
+          required: false
+          description: |
+            `me`(내 개인 앱) 또는 `team-…`(그 팀의 앱). 없으면 볼 수 있는 앱 전부.
+            팀 id 형식이 틀리면 400 `INVALID_RESOURCE_ID`, 볼 수 없는 팀이면 빈 목록이 아니라 404다
+          schema:
+            type: string
+            examples: [me, team-4p8w2k9m1xza]
         - $ref: './components/common.yaml#/components/parameters/Cursor'
         - $ref: './components/common.yaml#/components/parameters/Limit'
       responses:
@@ -60,6 +72,8 @@ paths:
           $ref: './components/common.yaml#/components/responses/BadRequest'
         '401':
           $ref: './components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: './components/common.yaml#/components/responses/NotFound'
   /api/v2/teams/{team_id}/apps:
     parameters:
       - $ref: './team.yaml#/components/parameters/TeamId'
@@ -91,23 +105,6 @@ paths:
           $ref: '#/components/responses/AppConflict'
         '422':
           $ref: '#/components/responses/AppQuotaExceeded'
-    get:
-      tags: [App]
-      operationId: listTeamApps
-      summary: 팀 앱 목록
-      description: 팀원 전원과 관리자가 볼 수 있다. 볼 수 없는 팀은 404다
-      parameters:
-        - $ref: './components/common.yaml#/components/parameters/Cursor'
-        - $ref: './components/common.yaml#/components/parameters/Limit'
-      responses:
-        '200':
-          $ref: '#/components/responses/AppList'
-        '400':
-          $ref: './components/common.yaml#/components/responses/BadRequest'
-        '401':
-          $ref: './components/common.yaml#/components/responses/Unauthenticated'
-        '404':
-          $ref: './components/common.yaml#/components/responses/NotFound'
   /api/v2/apps/{app_grn}:
     parameters:
       - $ref: '#/components/parameters/AppGrn'
