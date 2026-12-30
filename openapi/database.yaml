@@ -736,11 +736,7 @@ components:
         max_connections:
           type: integer
         created_by:
-          type: object
-          description: 이름만 준다
-          required: [name]
-          properties:
-            name: { type: string }
+          $ref: './components/common.yaml#/components/schemas/CreatedBy'
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }

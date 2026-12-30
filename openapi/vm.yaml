@@ -249,7 +249,7 @@ paths:
                     internal_port: 8080
                     sync_status: synced
                 firewall_rules: []
-                created_by: 홍길동
+                created_by: { name: 홍길동 }
                 created_at: '2026-11-01T09:00:00Z'
                 updated_at: '2026-11-10T09:00:00Z'
                 expires_at: '2026-12-02T09:00:00Z'
@@ -1268,8 +1268,7 @@ components:
           items:
             $ref: './network.yaml#/components/schemas/FirewallRule'
         created_by:
-          type: string
-          description: 만든 사람의 표시 이름. 사용자 id는 주지 않는다
+          $ref: './components/common.yaml#/components/schemas/CreatedBy'
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
