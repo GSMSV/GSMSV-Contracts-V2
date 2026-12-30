@@ -525,6 +525,9 @@ paths:
         팀 해체를 관리자에게 요청한다. 승인 전에는 팀과 자원을 유지한다.
         이 버전에서는 팀 VM·DB·앱을 팀장 개인에게 넘기지 않고 모두 삭제한다. 서버리스 함수는 후속 범위로 둔다.
 
+        `approved`와 `rejected` 팀만 요청할 수 있다. 그 밖의 상태(`pending`, `dissolution_requested`, `dissolving`,
+        `dissolved`)는 409 `CONFLICT`다.
+
         권한: 팀장 또는 관리자 (동작 `disband_team`)
       responses:
         '202':
@@ -542,7 +545,7 @@ paths:
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
-          description: 이미 해체 요청 중이다 (`CONFLICT`)
+          description: 이미 해체 요청 중이거나 요청할 수 없는 상태다. `approved`·`rejected` 팀만 요청할 수 있다 (`CONFLICT`)
           content:
             application/json:
               schema:
