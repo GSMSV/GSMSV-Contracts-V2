@@ -2221,7 +2221,7 @@ components:
     VmMetrics:
       type: object
       required: [period, points]
-      description: 사용량 시계열 (VM 13.9와 서비스 13.11이 같은 모양). 웹 4.8의 `VmMetrics`와 같은 칸 이름이라 Server는 값을 그대로 넘긴다
+      description: 사용량 시계열 (VM 13.9와 서비스 13.11이 같은 모양). Server는 네트워크·디스크 4칸의 이름만 웹 4.8 `VmMetrics`의 이름(`*_bytes_per_sec`)으로 바꾸고 값은 그대로 넘긴다
       properties:
         period:
           type: string
