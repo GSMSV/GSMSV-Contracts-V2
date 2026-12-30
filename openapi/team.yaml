@@ -806,7 +806,16 @@ components:
       type: string
       minLength: 1
       maxLength: 30
-      description: 앞뒤 공백을 지운 뒤 1~30자. 다른 팀과 겹쳐도 된다
+      description: |
+        앞뒤 공백을 지운 뒤 1~30자(유니코드 코드포인트 수). 다른 팀과 겹쳐도 된다.
+
+        - 지우는 공백: 유니코드 공백 문자(`Zs`, 줄 바꿈 없는 공백 포함), 줄 구분자(`Zl`·`Zp`), U+0009~000D, U+001C~001F.
+          지운 뒤 비면(공백만 있으면) 거절한다
+        - 지운 뒤에 남은 이름에는 제어 문자(`Cc`: 탭·줄바꿈 등), 보이지 않는 서식 문자(`Cf`: 폭 없는 공백,
+          글자 방향 제어 등), 줄 구분자(U+2028, U+2029)를 쓸 수 없다
+        - ZWJ(U+200D)도 서식 문자라, ZWJ로 이어진 이모지(가족·직업 이모지 등)가 있는 이름은 거절한다
+
+        어기면 400 `VALIDATION_FAILED`이고 `details.fields[]`에 `name`이 들어간다. 팀 만들기(3.1)와 다시 신청(3.4)이 같다
     TeamStatus:
       type: string
       enum: [pending, approved, rejected, dissolution_requested, dissolving, dissolved]
