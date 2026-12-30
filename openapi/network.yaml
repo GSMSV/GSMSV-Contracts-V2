@@ -211,12 +211,12 @@ paths:
       operationId: createDomain
       summary: HTTPS 도메인 연결 (5.11)
       description: |
-        서브도메인은 전체 서비스에서 유일해야 한다. 영문 소문자·숫자·`-`, 1~63자이고 예약어는 쓸 수 없다.
+        서브도메인은 전체 서비스에서 유일해야 한다. 영문 소문자·숫자·`-`, 1~63자이고 `-`로 시작하거나 끝날 수 없다. 예약어는 쓸 수 없다.
         VM당 2개까지다.
 
         예약어
 
-        - 목록은 서버 설정으로 두고, 최소한 다음 14개를 막는다: `admin`, `api`, `www`, `status`, `app`, `mail`, `ftp`, `gsmsv`, `login`, `auth`, `official`, `support`, `help`, `docs`
+        - 목록은 서버 설정으로 두고, 최소한 다음 18개를 막는다: `admin`, `api`, `www`, `status`, `app`, `mail`, `ftp`, `gsmsv`, `login`, `auth`, `official`, `support`, `help`, `docs`, `console`, `account`, `signin`, `signup`
         - 이름 전체가 예약어와 같을 때만 막는다 (`my-api`는 쓸 수 있다)
         - 이미 쓰는 이름을 나중에 예약어로 넣어도 쓰던 도메인은 그대로 두고, 새로 쓰는 것만 막는다
 
@@ -606,8 +606,8 @@ components:
       type: string
       minLength: 1
       maxLength: 63
-      pattern: '^[a-z0-9-]+$'
-      description: 영문 소문자·숫자·`-`. 예약어는 새로 쓸 수 없다 (400 `VALIDATION_FAILED`). 예약어 최소 목록과 이미 쓰는 이름의 처리는 5.11에 있다
+      pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+      description: 영문 소문자·숫자·`-`. `-`로 시작하거나 끝날 수 없다. 예약어는 새로 쓸 수 없다 (400 `VALIDATION_FAILED`). 예약어 최소 목록과 이미 쓰는 이름의 처리는 5.11에 있다
     CreateDomainRequest:
       type: object
       additionalProperties: false
