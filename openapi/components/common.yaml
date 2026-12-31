@@ -50,6 +50,17 @@ components:
           type: object
           additionalProperties: true
           description: 오류마다 다른 추가 정보. 없으면 빠진다
+    CreatedBy:
+      type: [object, 'null']
+      description: |
+        자원을 만든 사람. 표시 이름만 주고 사용자 id는 주지 않는다.
+        만든 사람을 보일 수 없으면(탈퇴 등) `created_by` 자체가 `null`이다. 빈 문자열은 쓰지 않는다
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          example: 홍길동
     FieldErrorDetail:
       type: object
       required: [reason]

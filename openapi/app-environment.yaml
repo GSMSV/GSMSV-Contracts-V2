@@ -116,8 +116,9 @@ paths:
       operationId: updateAppEnvironment
       summary: 환경 수정 (8.13)
       description: |
-        보낸 칸만 바꾼다. `branch`는 지금 값을 다른 브랜치로 바꿀 때만 쓰고, 이 API로 연결을 끊을 수는 없다
-        (서비스의 소스를 바꾸거나 지워서 끊는다).
+        보낸 칸만 바꾼다. `branch`는 처음 고를 때와 다른 브랜치로 바꿀 때 쓴다. 서비스를 만들어도 환경의 `branch`는
+        채워지지 않으므로, GitHub 소스 서비스를 만든 뒤 이 API로 처음 고른다.
+        이 API로 연결을 끊을 수는 없다 (서비스의 소스를 바꾸거나 지워서 끊는다).
 
         권한: 개인 본인 / 팀 팀장·DevOps
       requestBody:
@@ -188,7 +189,7 @@ components:
           $ref: '#/components/schemas/EnvironmentKind'
         branch:
           type: [string, 'null']
-          description: 자동 재배포 대상 브랜치. 서비스 소스를 아직 고르지 않았으면 null
+          description: 자동 재배포 대상 브랜치. 환경 수정(8.13)으로 처음 고르기 전에는 null
         auto_deploy:
           type: boolean
           default: true
