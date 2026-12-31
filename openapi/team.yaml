@@ -16,7 +16,7 @@ info:
     | 상태 | code | 뜻 |
     |---|---|---|
     | 403 | `ACCESS_DENIED` | 팀원이지만 그 동작 권한이 없다 |
-    | 403 | `TEAM_NOT_APPROVED` | 팀 상태 때문에 할 수 없다 (거절된 팀의 초대 등) |
+    | 403 | `TEAM_NOT_APPROVED` | 팀 상태 때문에 할 수 없다 (거절·해체 요청·해체 중·해체된 팀의 초대 등) |
     | 403 | `INVITATION_EMAIL_MISMATCH` | 로그인한 계정의 학교 이메일이 초대 대상과 다르다 |
     | 404 | `RESOURCE_NOT_FOUND` | 팀이 없거나 팀원이 아니다. 초대가 없다 |
     | 409 | `ALREADY_MEMBER` | 이미 팀원이다 |
@@ -173,6 +173,11 @@ paths:
         `updated_at`은 주기적으로 측정하는 사용량의 기준 시각이다. 서버리스 함수 사용량은 2차 범위로,
         이 응답에는 넣지 않는다.
 
+        `updated_at`이 null인 동안 `db.storage_gb.used`의 0은 "쓰지 않음"이 아니라 "측정 전"이라는 뜻이다.
+
+        DB 용량은 1차 런칭부터 측정하고, 80%·100% 알림과 쓰기 금지·해제를 적용한다([24번 7장](../services/database.md)).
+        `db.write_locked`는 마지막으로 측정한 합계가 한도를 넘었는지다.
+
         권한: 팀원 전원, 관리자 (동작 `team.read`)
       responses:
         '200':
@@ -196,7 +201,7 @@ paths:
                   count: { used: 1, limit: 4 }
                   memory_mb: { used: 1024, limit: 4096 }
                   always_on: { used: 0, limit: 2 }
-                updated_at: null
+                updated_at: '2026-12-31T00:00:00Z'
         '400':
           $ref: './components/common.yaml#/components/responses/BadRequest'
         '401':
@@ -410,6 +415,7 @@ paths:
       summary: 관리자 팀 목록 (11.5)
       description: |
         관리자가 모든 팀을 상태로 걸러 조회한다. 최근에 만든 팀부터 준다.
+        해체된(`dissolved`) 팀은 멤버십이 없어 `leader`가 null이고 `member_count`가 0이다.
 
         권한: 관리자 (동작 `admin_team_read`)
       security:
@@ -525,6 +531,9 @@ paths:
         팀 해체를 관리자에게 요청한다. 승인 전에는 팀과 자원을 유지한다.
         이 버전에서는 팀 VM·DB·앱을 팀장 개인에게 넘기지 않고 모두 삭제한다. 서버리스 함수는 후속 범위로 둔다.
 
+        `approved`와 `rejected` 팀만 요청할 수 있다. 그 밖의 상태(`pending`, `dissolution_requested`, `dissolving`,
+        `dissolved`)는 409 `CONFLICT`다.
+
         권한: 팀장 또는 관리자 (동작 `disband_team`)
       responses:
         '202':
@@ -542,7 +551,7 @@ paths:
         '404':
           $ref: './components/common.yaml#/components/responses/NotFound'
         '409':
-          description: 이미 해체 요청 중이다 (`CONFLICT`)
+          description: 이미 해체 요청 중이거나 요청할 수 없는 상태다. `approved`·`rejected` 팀만 요청할 수 있다 (`CONFLICT`)
           content:
             application/json:
               schema:
@@ -619,7 +628,8 @@ paths:
         학교 이메일 **전체**를 받는다. 그 이메일이 가입했는지와 관계없이 같은 202를 준다.
         초대 메일의 링크에는 id가 아닌 별도 비밀 토큰이 들어가고, 보낸 뒤 7일이 지나면 만료된다.
 
-        - 승인 대기 팀은 초대할 수 있다. 거절된 팀은 403 `TEAM_NOT_APPROVED`
+        - `pending`과 `approved` 팀만 초대할 수 있다. `rejected`, `dissolution_requested`, `dissolving`, `dissolved` 팀은
+          403 `TEAM_NOT_APPROVED`
         - 학교 이메일 도메인이 아니면 400 `VALIDATION_FAILED`. 형식만 보므로 가입 여부는 드러나지 않는다. 도메인 값은 서버 설정이다
         - 같은 팀·같은 이메일로 대기 중인 초대가 있으면 새로 만들지 않는다. 토큰을 새로 만들고 만료를 7일로 다시 잡으며, 이전 링크는 바로 무효가 된다
         - 이미 팀원인 이메일이면 409 `ALREADY_MEMBER`
@@ -723,6 +733,7 @@ paths:
         일반 팀원으로 추가되고, 그 순간부터 콘솔에 팀 자원이 나타난다. DevOps 역할은 팀장이 따로 준다.
 
         - 토큰이 없거나 만료(7일)·사용·취소되었으면 410 `GONE`. 거절로 취소된 초대도 같다
+        - 팀이 `rejected`, `dissolution_requested`, `dissolving`, `dissolved`면 410 `GONE`
         - 로그인한 계정의 학교 이메일이 초대 대상과 다르면 403 `INVITATION_EMAIL_MISMATCH`. 링크를 넘겨받은 사람이 들어오는 것을 막는다
         - 이미 팀원이면 409 `ALREADY_MEMBER`
 
@@ -806,7 +817,17 @@ components:
       type: string
       minLength: 1
       maxLength: 30
-      description: 앞뒤 공백을 지운 뒤 1~30자. 다른 팀과 겹쳐도 된다
+      description: |
+        앞뒤 공백을 지운 뒤 1~30자(유니코드 코드포인트 수). 다른 팀과 겹쳐도 된다.
+
+        - 지우는 공백: 유니코드 공백 문자(`Zs`, 줄 바꿈 없는 공백 포함), 줄 구분자(`Zl`·`Zp`), U+0009~000D, U+001C~001F.
+          지운 뒤 비면(공백만 있으면) 거절한다
+        - 지운 뒤에 남은 이름에는 제어 문자(`Cc`: 탭·줄바꿈 등), 보이지 않는 서식 문자(`Cf`: 폭 없는 공백,
+          글자 방향 제어 등), 줄 구분자(U+2028, U+2029)를 쓸 수 없다
+        - 한글 채움 문자(U+115F, U+1160, U+3164, U+FFA0)도 쓸 수 없다. 유니코드 분류는 글자지만 화면에 보이지 않아 빈 이름처럼 보인다
+        - ZWJ(U+200D)도 서식 문자라, ZWJ로 이어진 이모지(가족·직업 이모지 등)가 있는 이름은 거절한다
+
+        어기면 400 `VALIDATION_FAILED`이고 `details.fields[]`에 `name`이 들어간다. 팀 만들기(3.1)와 다시 신청(3.4)이 같다
     TeamStatus:
       type: string
       enum: [pending, approved, rejected, dissolution_requested, dissolving, dissolved]
@@ -895,17 +916,21 @@ components:
         status:
           $ref: '#/components/schemas/TeamStatus'
         leader:
-          type: object
-          required: [name, email]
-          properties:
-            name:
-              type: string
-            email:
-              type: string
-              format: email
+          description: 팀장. `dissolved` 팀이면 null이고, 그 밖의 상태에서는 항상 있다
+          oneOf:
+            - type: object
+              required: [name, email]
+              properties:
+                name:
+                  type: string
+                email:
+                  type: string
+                  format: email
+            - type: 'null'
         member_count:
           type: integer
-          minimum: 1
+          minimum: 0
+          description: 팀원 수. `dissolved` 팀이면 0이다
         created_at:
           type: string
           format: date-time
