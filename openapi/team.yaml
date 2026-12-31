@@ -175,9 +175,8 @@ paths:
 
         `updated_at`이 null인 동안 `db.storage_gb.used`의 0은 "쓰지 않음"이 아니라 "측정 전"이라는 뜻이다.
 
-        **제안**: 1차 런칭에서는 DB 용량을 측정하지 않고 자동으로 쓰기를 막지 않는다([24번 7장](../services/database.md)).
-        그래서 1차에는 `updated_at`은 null, `db.storage_gb.used`는 0, `db.write_locked`는 false다.
-        화면은 이 값으로 용량이 남았다고 안내하거나 용량 한도를 안내하지 않는다.
+        DB 용량은 1차 런칭부터 측정하고, 80%·100% 알림과 쓰기 금지·해제를 적용한다([24번 7장](../services/database.md)).
+        `db.write_locked`는 마지막으로 측정한 합계가 한도를 넘었는지다.
 
         권한: 팀원 전원, 관리자 (동작 `team.read`)
       responses:
@@ -196,13 +195,13 @@ paths:
                 db:
                   count: { used: 2, limit: 4 }
                   dedicated: { used: 0, limit: 1 }
-                  storage_gb: { used: 0, limit: 2 }
+                  storage_gb: { used: 0.7, limit: 2 }
                   write_locked: false
                 app:
                   count: { used: 1, limit: 4 }
                   memory_mb: { used: 1024, limit: 4096 }
                   always_on: { used: 0, limit: 2 }
-                updated_at: null
+                updated_at: '2026-12-31T00:00:00Z'
         '400':
           $ref: './components/common.yaml#/components/responses/BadRequest'
         '401':
@@ -825,6 +824,7 @@ components:
           지운 뒤 비면(공백만 있으면) 거절한다
         - 지운 뒤에 남은 이름에는 제어 문자(`Cc`: 탭·줄바꿈 등), 보이지 않는 서식 문자(`Cf`: 폭 없는 공백,
           글자 방향 제어 등), 줄 구분자(U+2028, U+2029)를 쓸 수 없다
+        - 한글 채움 문자(U+115F, U+1160, U+3164, U+FFA0)도 쓸 수 없다. 유니코드 분류는 글자지만 화면에 보이지 않아 빈 이름처럼 보인다
         - ZWJ(U+200D)도 서식 문자라, ZWJ로 이어진 이모지(가족·직업 이모지 등)가 있는 이름은 거절한다
 
         어기면 400 `VALIDATION_FAILED`이고 `details.fields[]`에 `name`이 들어간다. 팀 만들기(3.1)와 다시 신청(3.4)이 같다
